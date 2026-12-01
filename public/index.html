@@ -1,1316 +1,500 @@
 <!DOCTYPE html>
-  <html lang="zh-CN">
-  <head>
-      <meta charset="UTF-8">
-      <meta name="viewport" content="width=device-width, initial-scale=1.0">
-      <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' https://unpkg.com https://cdn.tailwindcss.com; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'self'; form-action 'none'; frame-ancestors 'none'; upgrade-insecure-requests;">
-      <title>聚会AA分钱计算器</title>
-      <script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
-      <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
-      <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
-      <script src="split.js"></script>
-      <script src="https://cdn.tailwindcss.com"></script>
-      <style>
-          body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto', 'Oxygen', sans-serif; }
-      </style>
-  </head>
-  <body>
-      <div id="root"></div>
-      
-      <script type="text/babel">
-          const { useState, useEffect, useMemo } = React;
-
-          const DEFAULT_PEOPLE = ['小明', '小红', '小刚'];
-          const isPlainObject = (value) => Object.prototype.toString.call(value) === '[object Object]';
-          const sanitizeString = (value) => typeof value === 'string' ? value : '';
-          const sanitizePeople = (people) => Array.isArray(people)
-              ? [...new Set(people.filter((p) => typeof p === 'string').map((p) => p.trim()).filter(Boolean))]
-              : DEFAULT_PEOPLE;
-          const sanitizeAmountMap = (amounts, people) => {
-              const source = isPlainObject(amounts) ? amounts : {};
-              return people.reduce((acc, person) => {
-                  acc[person] = sanitizeString(source[person]);
-                  return acc;
-              }, {});
-          };
-          const sanitizeSharesMap = (shares, people) => {
-              const source = isPlainObject(shares) ? shares : {};
-              return people.reduce((acc, person) => {
-                  acc[person] = sanitizeShares(source[person]);
-                  return acc;
-              }, {});
-          };
-          const sanitizeShares = (value) => {
-              const n = Number.parseInt(value, 10);
-              return Number.isFinite(n) ? Math.min(999, Math.max(1, n)) : 1;
-          };
-          const sanitizeLoadedData = (data) => {
-              if (!isPlainObject(data)) return null;
-              const people = sanitizePeople(data.people);
-              return {
-                  people,
-                  sharedExpenses: Array.isArray(data.sharedExpenses) ? data.sharedExpenses.map((exp) => ({
-                      description: sanitizeString(exp && exp.description),
-                      amount: sanitizeString(exp && exp.amount),
-                      shares: sanitizeSharesMap(exp && exp.shares, people),
-                  })) : [],
-                  partialExpenses: Array.isArray(data.partialExpenses) ? data.partialExpenses.map((exp) => ({
-                      description: sanitizeString(exp && exp.description),
-                      amount: sanitizeString(exp && exp.amount),
-                      participants: Array.isArray(exp && exp.participants)
-                          ? exp.participants.filter((p) => p && people.includes(p.name)).map((p) => ({ name: p.name, shares: sanitizeShares(p.shares) }))
-                          : [],
-                  })) : [],
-                  individualExpenses: Array.isArray(data.individualExpenses) ? data.individualExpenses
-                      .filter((exp) => exp && people.includes(exp.person))
-                      .map((exp) => ({ person: exp.person, description: sanitizeString(exp.description), amount: sanitizeString(exp.amount) })) : [],
-                  manualExpenses: Array.isArray(data.manualExpenses) ? data.manualExpenses.map((exp) => ({
-                      description: sanitizeString(exp && exp.description),
-                      amounts: sanitizeAmountMap(exp && exp.amounts, people),
-                  })) : [],
-                  discountEnabled: !!data.discountEnabled,
-                  discountType: ['amount', 'secondHalf'].includes(data.discountType) ? data.discountType : 'percent',
-                  secondHalfItems: [0, 1].map((i) => {
-                      const item = Array.isArray(data.secondHalfItems) ? data.secondHalfItems[i] : null;
-                      const legacyPrice = Array.isArray(data.secondHalfPrices) ? data.secondHalfPrices[i] : '';
-                      return {
-                          person: item && people.includes(item.person) ? item.person : '',
-                          price: sanitizeString(item ? item.price : legacyPrice),
-                      };
-                  }),
-                  discountValue: sanitizeString(data.discountValue),
-                  payerName: people.includes(data.payerName) ? data.payerName : '',
-              };
-          };
-
-          const STORAGE_KEY = 'aa-billing-data';
-
-          const loadFromStorage = () => {
-              try {
-                  const saved = localStorage.getItem(STORAGE_KEY);
-                  if (saved) return sanitizeLoadedData(JSON.parse(saved));
-              } catch (e) {
-                  console.error('[aa-billing] 读取本地存储失败:', e);
-              }
-              return null;
-          };
-
-          const saveToStorage = (data) => {
-              try {
-                  localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
-                  return true;
-              } catch (e) {
-                  console.error('[aa-billing] 保存到本地存储失败:', e);
-                  return false;
-              }
-          };
-          
-          // 金额在输入过程中以字符串保存（保证输入框为空时能显示提示、可正常输入小数），参与计算时再转为数字
-          const toAmount = (value) => {
-              const n = Number(value);
-              return Number.isFinite(n) && n > 0 ? n : 0;
-          };
-
-          // Lucide React图标组件（简化版）
-          const PlusIcon = () => (
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                  <line x1="12" y1="5" x2="12" y2="19"></line>
-                  <line x1="5" y1="12" x2="19" y2="12"></line>
-              </svg>
-          );
-          
-          const MinusIcon = () => (
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                  <line x1="5" y1="12" x2="19" y2="12"></line>
-              </svg>
-          );
-          
-          const CalculatorIcon = () => (
-              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                  <rect x="4" y="2" width="16" height="20" rx="2"></rect>
-                  <line x1="8" y1="6" x2="16" y2="6"></line>
-                  <line x1="16" y1="10" x2="8" y2="10"></line>
-                  <line x1="8" y1="14" x2="12" y2="14"></line>
-                  <line x1="8" y1="18" x2="12" y2="18"></line>
-                  <circle cx="16" cy="16" r="2"></circle>
-              </svg>
-          );
-          
-          const UsersIcon = () => (
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                  <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"></path>
-                  <circle cx="9" cy="7" r="4"></circle>
-                  <path d="M22 21v-2a4 4 0 0 0-3-3.87"></path>
-                  <path d="M16 3.13a4 4 0 0 1 0 7.75"></path>
-              </svg>
-          );
-          
-          const ReceiptIcon = () => (
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                  <path d="M4 2v20l2-1 2 1 2-1 2 1 2-1 2 1 2-1 2 1V2l-2 1-2-1-2 1-2-1-2 1-2-1-2 1Z"></path>
-                  <path d="M16 8h-6a2 2 0 1 0 0 4h4a2 2 0 1 1 0 4H8"></path>
-                  <path d="M12 18V6"></path>
-              </svg>
-          );
-          
-          const UserCheckIcon = () => (
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                  <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"></path>
-                  <circle cx="9" cy="7" r="4"></circle>
-                  <polyline points="16,11 18,13 22,9"></polyline>
-              </svg>
-          );
-
-          const TagIcon = () => (
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                  <path d="M12 2H2v10l9.29 9.29a1 1 0 0 0 1.42 0l8.58-8.58a1 1 0 0 0 0-1.42L12 2Z"></path>
-                  <circle cx="7" cy="7" r="1.5" fill="currentColor" stroke="none"></circle>
-              </svg>
-          );
-
-          const ShareIcon = () => (
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                  <circle cx="18" cy="5" r="3"></circle>
-                  <circle cx="6" cy="12" r="3"></circle>
-                  <circle cx="18" cy="19" r="3"></circle>
-                  <line x1="8.59" y1="13.51" x2="15.42" y2="17.49"></line>
-                  <line x1="15.41" y1="6.51" x2="8.59" y2="10.49"></line>
-              </svg>
-          );
-  
-          function AABillCalculator() {
-              const saved = useMemo(loadFromStorage, []);
-              const [storageError, setStorageError] = useState(false);
-              const [people, setPeople] = useState(saved ? saved.people : DEFAULT_PEOPLE);
-              const [newPersonName, setNewPersonName] = useState('');
-              const [sharedExpenses, setSharedExpenses] = useState(saved ? saved.sharedExpenses : []);
-              const [partialExpenses, setPartialExpenses] = useState(saved ? saved.partialExpenses : []);
-              const [individualExpenses, setIndividualExpenses] = useState(saved ? saved.individualExpenses : []);
-              const [manualExpenses, setManualExpenses] = useState(saved ? saved.manualExpenses : []);
-              // 整体折扣：最后支付账单时的整体优惠，会按每人应付金额的比例分摊到每个人身上
-              const [discountEnabled, setDiscountEnabled] = useState(saved ? !!saved.discountEnabled : false);
-              const [discountType, setDiscountType] = useState(saved && saved.discountType ? saved.discountType : 'percent'); // 'percent' | 'amount'
-              const [discountValue, setDiscountValue] = useState(saved && saved.discountValue !== undefined ? saved.discountValue : '');
-              // 第二件半价：两件商品（购买人 + 原价），较低价的一件半价；两件商品会自动计入购买人的应付金额
-              const [secondHalfItems, setSecondHalfItems] = useState(saved && saved.secondHalfItems ? saved.secondHalfItems : [{ person: '', price: '' }, { person: '', price: '' }]);
-              // 收款人：账单的代付人，其他人分账后把各自金额转给这个人
-              const [payerName, setPayerName] = useState(saved && saved.payerName ? saved.payerName : '');
-              const [shareCopied, setShareCopied] = useState(false);
-
-              useEffect(() => {
-                  const ok = saveToStorage({ people, sharedExpenses, partialExpenses, individualExpenses, manualExpenses, discountEnabled, discountType, discountValue, secondHalfItems, payerName });
-                  if (!ok) setStorageError(true);
-                  else setStorageError(false);
-              }, [people, sharedExpenses, partialExpenses, individualExpenses, manualExpenses, discountEnabled, discountType, discountValue, secondHalfItems, payerName]);
-
-              const clearAllBills = () => {
-                  if (window.confirm('确定要清除所有账单吗？此操作不可撤销。')) {
-                      setSharedExpenses([]);
-                      setPartialExpenses([]);
-                      setIndividualExpenses([]);
-                      setManualExpenses([]);
-                      setDiscountEnabled(false);
-                      setDiscountType('percent');
-                      setDiscountValue('');
-                      setSecondHalfItems([{ person: '', price: '' }, { person: '', price: '' }]);
-                      setPayerName('');
-                  }
-              };
-  
-              // 添加参与者
-              const addPerson = () => {
-                  if (newPersonName.trim() && !people.includes(newPersonName.trim())) {
-                      const name = newPersonName.trim();
-                      setPeople([...people, name]);
-                      setSharedExpenses(sharedExpenses.map(exp => ({
-                          ...exp,
-                          shares: {...exp.shares, [name]: 1}
-                      })));
-                      setManualExpenses(manualExpenses.map(exp => ({
-                          ...exp,
-                          amounts: {...exp.amounts, [name]: ''}
-                      })));
-                      setNewPersonName('');
-                  }
-              };
-  
-              // 删除参与者
-              const removePerson = (name) => {
-                  setPeople(people.filter(p => p !== name));
-                  setIndividualExpenses(individualExpenses.filter(exp => exp.person !== name));
-                  setSharedExpenses(sharedExpenses.map(exp => {
-                      const newShares = {...exp.shares};
-                      delete newShares[name];
-                      return {...exp, shares: newShares};
-                  }));
-                  setPartialExpenses(partialExpenses.map(exp => ({
-                      ...exp,
-                      participants: exp.participants.filter(p => p.name !== name)
-                  })));
-                  setManualExpenses(manualExpenses.map(exp => {
-                      const newAmounts = {...exp.amounts};
-                      delete newAmounts[name];
-                      return {...exp, amounts: newAmounts};
-                  }));
-              };
-  
-              // 添加全员共同费用
-              const addSharedExpense = () => {
-                  const shares = {};
-                  people.forEach(p => { shares[p] = 1; });
-                  setSharedExpenses([...sharedExpenses, { description: '', amount: '', shares }]);
-              };
-  
-              // 更新全员共同费用
-              const updateSharedExpense = (index, field, value) => {
-                  setSharedExpenses(sharedExpenses.map((exp, i) => i === index ? {...exp, [field]: value} : exp));
-              };
-  
-              // 删除全员共同费用
-              const removeSharedExpense = (index) => {
-                  setSharedExpenses(sharedExpenses.filter((_, i) => i !== index));
-              };
-
-              // 更新全员共同费用中某人的份数
-              const updateSharedExpenseShares = (expenseIndex, personName, shares) => {
-                  setSharedExpenses(sharedExpenses.map((exp, i) => i === expenseIndex ? {
-                      ...exp,
-                      shares: {...exp.shares, [personName]: sanitizeShares(shares)}
-                  } : exp));
-              };
-
-              // 添加部分参与者费用
-              const addPartialExpense = () => {
-                  setPartialExpenses([...partialExpenses, {
-                      description: '',
-                      amount: '',
-                      participants: [{name: people[0], shares: 1}]
-                  }]);
-              };
-  
-              // 更新部分参与者费用
-              const updatePartialExpense = (index, field, value) => {
-                  setPartialExpenses(partialExpenses.map((exp, i) => i === index ? {...exp, [field]: value} : exp));
-              };
-  
-              // 切换部分参与者费用的参与者
-              const togglePartialParticipant = (expenseIndex, personName) => {
-                  setPartialExpenses(partialExpenses.map((exp, i) => {
-                      if (i !== expenseIndex) return exp;
-                      const existing = exp.participants.find(p => p.name === personName);
-                      return {
-                          ...exp,
-                          participants: existing
-                              ? exp.participants.filter(p => p.name !== personName)
-                              : [...exp.participants, {name: personName, shares: 1}]
-                      };
-                  }));
-              };
-
-              // 更新部分参与者的份数
-              const updatePartialParticipantShares = (expenseIndex, personName, shares) => {
-                  setPartialExpenses(partialExpenses.map((exp, i) => i === expenseIndex ? {
-                      ...exp,
-                      participants: exp.participants.map((p) => p.name === personName ? {...p, shares: sanitizeShares(shares)} : p)
-                  } : exp));
-              };
-  
-              // 删除部分参与者费用
-              const removePartialExpense = (index) => {
-                  setPartialExpenses(partialExpenses.filter((_, i) => i !== index));
-              };
-  
-              // 添加个人费用
-              const addIndividualExpense = () => {
-                  setIndividualExpenses([...individualExpenses, { person: people[0], description: '', amount: '' }]);
-              };
-  
-              // 更新个人费用
-              const updateIndividualExpense = (index, field, value) => {
-                  setIndividualExpenses(individualExpenses.map((exp, i) => i === index ? {...exp, [field]: value} : exp));
-              };
-  
-              // 删除个人费用
-              const removeIndividualExpense = (index) => {
-                  setIndividualExpenses(individualExpenses.filter((_, i) => i !== index));
-              };
-
-              // 添加手动分配费用
-              const addManualExpense = () => {
-                  const amounts = {};
-                  people.forEach(p => { amounts[p] = ''; });
-                  setManualExpenses([...manualExpenses, {description: '', amounts}]);
-              };
-
-              // 更新手动分配费用描述
-              const updateManualExpenseDescription = (index, value) => {
-                  setManualExpenses(manualExpenses.map((exp, i) => i === index ? {...exp, description: value} : exp));
-              };
-
-              // 更新手动分配费用中某人的金额
-              const updateManualExpenseAmount = (index, personName, value) => {
-                  setManualExpenses(manualExpenses.map((exp, i) => i === index ? {
-                      ...exp,
-                      amounts: {...exp.amounts, [personName]: value}
-                  } : exp));
-              };
-
-              // 删除手动分配费用
-              const removeManualExpense = (index) => {
-                  setManualExpenses(manualExpenses.filter((_, i) => i !== index));
-              };
-
-              // 第二件半价商品的购买人：未选择或已被删除时，按顺序默认分给第 1、2 位参与者
-              const secondHalfActive = discountEnabled && discountType === 'secondHalf';
-              const secondHalfOwner = (item, idx) => people.includes(item.person) ? item.person : (people[idx % Math.max(people.length, 1)] || '');
-
-              // 计算结果（useMemo 缓存，依赖项不变时不重复计算）
-              const results = useMemo(() => {
-                  return people.map(person => {
-                      const sharedAmount = sharedExpenses.reduce((sum, exp) => {
-                          const totalShares = Object.values(exp.shares || {}).reduce((s, v) => s + v, 0);
-                          const personShares = (exp.shares || {})[person] || 1;
-                          const denom = totalShares > 0 ? totalShares : people.length;
-                          return sum + (toAmount(exp.amount) * personShares / denom);
-                      }, 0);
-
-                      const partialAmount = partialExpenses.reduce((sum, exp) => {
-                          const totalShares = exp.participants.reduce((s, p) => s + p.shares, 0);
-                          const personEntry = exp.participants.find(p => p.name === person);
-                          if (personEntry && totalShares > 0) {
-                              return sum + (toAmount(exp.amount) * personEntry.shares / totalShares);
-                          }
-                          return sum;
-                      }, 0);
-
-                      const individualAmount = individualExpenses
-                          .filter(exp => exp.person === person)
-                          .reduce((sum, exp) => sum + toAmount(exp.amount), 0);
-
-                      const manualAmount = manualExpenses.reduce((sum, exp) => {
-                          return sum + toAmount(exp.amounts[person]);
-                      }, 0);
-
-                      const couponAmount = secondHalfActive
-                          ? secondHalfItems.reduce((sum, item, idx) => secondHalfOwner(item, idx) === person ? sum + toAmount(item.price) : sum, 0)
-                          : 0;
-
-                      return {
-                          name: person,
-                          sharedAmount,
-                          partialAmount,
-                          individualAmount,
-                          manualAmount,
-                          couponAmount,
-                          totalAmount: sharedAmount + partialAmount + individualAmount + manualAmount + couponAmount
-                      };
-                  });
-              }, [people, sharedExpenses, partialExpenses, individualExpenses, manualExpenses, secondHalfActive, secondHalfItems]);
-
-              const totalAmount = useMemo(
-                  () => results.reduce((sum, person) => sum + person.totalAmount, 0),
-                  [results]
-              );
-
-              // 整体折扣金额（不超过总金额，不小于0）
-              const discountAmount = useMemo(() => {
-                  if (!discountEnabled || totalAmount <= 0) return 0;
-                  let raw;
-                  if (discountType === 'secondHalf') raw = AASplit.secondHalfDiscount(secondHalfItems[0].price, secondHalfItems[1].price);
-                  else if (discountType === 'percent') raw = totalAmount * (Math.min(100, Math.max(0, toAmount(discountValue))) / 100);
-                  else raw = Math.max(0, toAmount(discountValue));
-                  return Math.min(raw, totalAmount);
-              }, [discountEnabled, discountType, discountValue, secondHalfItems, totalAmount]);
-
-              const finalTotalAmount = totalAmount - discountAmount;
-
-              // 将折扣按每人应付金额占比分摊到每个人身上
-              // 按「分」精确分摊，所有人应付之和严格等于总额减优惠
-              const discountedResults = useMemo(() => {
-                  const { discounts, finals } = AASplit.allocateProportionally(results.map(p => p.totalAmount), discountAmount);
-                  return results.map((person, i) => ({
-                      ...person,
-                      discountAmount: discounts[i],
-                      finalAmount: finals[i]
-                  }));
-              }, [results, discountAmount]);
-
-              // 计算逻辑说明（展示给用户）
-              const explainLines = useMemo(() => {
-                  if (!discountEnabled || discountAmount <= 0) return [];
-                  return AASplit.explain({
-                      names: results.map(p => p.name),
-                      amounts: results.map(p => p.totalAmount),
-                      discount: discountAmount,
-                      prices: discountType === 'secondHalf' ? secondHalfItems.map(i => i.price) : null,
-                  });
-              }, [discountEnabled, discountAmount, discountType, secondHalfItems, results]);
-
-              // 收款人（代付人）：用于生成分享内容，其他人需要把钱转给这个人
-              const effectivePayer = people.includes(payerName) ? payerName : (people[0] || '');
-
-              // 需要转账给收款人的明细（不含收款人自己）
-              const transfers = useMemo(
-                  () => discountedResults.filter(p => p.name !== effectivePayer),
-                  [discountedResults, effectivePayer]
-              );
-              const transfersTotal = useMemo(
-                  () => transfers.reduce((sum, p) => sum + p.finalAmount, 0),
-                  [transfers]
-              );
-
-              // 生成可复制的分享文本
-              const shareText = useMemo(() => {
-                  if (people.length === 0) return '';
-                  const lines = ['🧾 聚会AA分账结果', ''];
-                  discountedResults.forEach(p => {
-                      lines.push(`${p.name}：¥${p.finalAmount.toFixed(2)}`);
-                  });
-                  if (discountEnabled && discountAmount > 0) {
-                      lines.push('', `（已优惠 ¥${discountAmount.toFixed(2)}，实收合计 ¥${finalTotalAmount.toFixed(2)}）`);
-                  }
-                  if (effectivePayer && transfers.length > 0) {
-                      lines.push('', `💰 请转账给 ${effectivePayer}：`);
-                      transfers.forEach(p => {
-                          lines.push(`· ${p.name}：¥${p.finalAmount.toFixed(2)}`);
-                      });
-                      lines.push(`合计：¥${transfersTotal.toFixed(2)}`);
-                  }
-                  return lines.join('\n');
-              }, [people, discountedResults, discountEnabled, discountAmount, finalTotalAmount, effectivePayer, transfers, transfersTotal]);
-
-              // 复制分享文本到剪贴板
-              const copyShareText = async () => {
-                  try {
-                      if (navigator.clipboard && navigator.clipboard.writeText) {
-                          await navigator.clipboard.writeText(shareText);
-                      } else {
-                          const textarea = document.createElement('textarea');
-                          textarea.value = shareText;
-                          textarea.style.position = 'fixed';
-                          textarea.style.opacity = '0';
-                          document.body.appendChild(textarea);
-                          textarea.select();
-                          document.execCommand('copy');
-                          document.body.removeChild(textarea);
-                      }
-                      setShareCopied(true);
-                      setTimeout(() => setShareCopied(false), 2000);
-                  } catch (e) {
-                      console.error('[aa-billing] 复制到剪贴板失败:', e);
-                      window.alert('复制失败，请手动选择文本复制');
-                  }
-              };
-
-              // 生成分享图片并下载
-              const downloadShareImage = () => {
-                  const rowHeight = 36;
-                  const width = 640;
-                  const padding = 32;
-                  let y = padding;
-
-                  const headerHeight = 90;
-                  const summaryRows = discountedResults.length;
-                  const discountNoteHeight = (discountEnabled && discountAmount > 0) ? 30 : 0;
-                  const transferHeaderHeight = (effectivePayer && transfers.length > 0) ? 44 : 0;
-                  const transferRows = transfers.length;
-                  const transferTotalHeight = (effectivePayer && transfers.length > 0) ? 40 : 0;
-                  const footerHeight = 50;
-
-                  const height = headerHeight
-                      + summaryRows * rowHeight
-                      + discountNoteHeight
-                      + transferHeaderHeight
-                      + transferRows * rowHeight
-                      + transferTotalHeight
-                      + footerHeight
-                      + padding;
-
-                  const scale = 2;
-                  const canvas = document.createElement('canvas');
-                  canvas.width = width * scale;
-                  canvas.height = height * scale;
-                  const ctx = canvas.getContext('2d');
-                  ctx.scale(scale, scale);
-
-                  // 背景
-                  ctx.fillStyle = '#ffffff';
-                  ctx.fillRect(0, 0, width, height);
-
-                  // 标题
-                  ctx.fillStyle = '#1e3a8a';
-                  ctx.font = 'bold 24px sans-serif';
-                  ctx.fillText('🧾 聚会AA分账结果', padding, y + 24);
-                  ctx.fillStyle = '#6b7280';
-                  ctx.font = '13px sans-serif';
-                  const dateStr = new Date().toLocaleDateString('zh-CN');
-                  ctx.fillText(dateStr, padding, y + 48);
-                  y += headerHeight;
-
-                  // 每人应付
-                  ctx.font = '16px sans-serif';
-                  discountedResults.forEach(p => {
-                      ctx.strokeStyle = '#e5e7eb';
-                      ctx.beginPath();
-                      ctx.moveTo(padding, y + rowHeight - 10);
-                      ctx.lineTo(width - padding, y + rowHeight - 10);
-                      ctx.stroke();
-
-                      ctx.fillStyle = '#374151';
-                      ctx.fillText(p.name, padding, y + 14);
-                      ctx.fillStyle = '#111827';
-                      ctx.font = 'bold 16px monospace';
-                      const amountText = `¥${p.finalAmount.toFixed(2)}`;
-                      const amountWidth = ctx.measureText(amountText).width;
-                      ctx.fillText(amountText, width - padding - amountWidth, y + 14);
-                      ctx.font = '16px sans-serif';
-                      y += rowHeight;
-                  });
-
-                  if (discountEnabled && discountAmount > 0) {
-                      ctx.fillStyle = '#db2777';
-                      ctx.font = '13px sans-serif';
-                      ctx.fillText(`已优惠 ¥${discountAmount.toFixed(2)}，实收合计 ¥${finalTotalAmount.toFixed(2)}`, padding, y + 10);
-                      y += discountNoteHeight;
-                  }
-
-                  if (effectivePayer && transfers.length > 0) {
-                      ctx.fillStyle = '#065f46';
-                      ctx.font = 'bold 16px sans-serif';
-                      ctx.fillText(`💰 请转账给 ${effectivePayer}`, padding, y + 20);
-                      y += transferHeaderHeight;
-
-                      ctx.font = '15px sans-serif';
-                      transfers.forEach(p => {
-                          ctx.fillStyle = '#374151';
-                          ctx.fillText(`· ${p.name}`, padding, y + 14);
-                          ctx.fillStyle = '#059669';
-                          ctx.font = 'bold 15px monospace';
-                          const amountText = `¥${p.finalAmount.toFixed(2)}`;
-                          const amountWidth = ctx.measureText(amountText).width;
-                          ctx.fillText(amountText, width - padding - amountWidth, y + 14);
-                          ctx.font = '15px sans-serif';
-                          y += rowHeight;
-                      });
-
-                      ctx.strokeStyle = '#d1d5db';
-                      ctx.beginPath();
-                      ctx.moveTo(padding, y);
-                      ctx.lineTo(width - padding, y);
-                      ctx.stroke();
-
-                      ctx.fillStyle = '#065f46';
-                      ctx.font = 'bold 16px sans-serif';
-                      ctx.fillText('合计', padding, y + 26);
-                      ctx.font = 'bold 18px monospace';
-                      const totalText = `¥${transfersTotal.toFixed(2)}`;
-                      const totalWidth = ctx.measureText(totalText).width;
-                      ctx.fillText(totalText, width - padding - totalWidth, y + 26);
-                      y += transferTotalHeight;
-                  }
-
-                  ctx.fillStyle = '#9ca3af';
-                  ctx.font = '12px sans-serif';
-                  ctx.fillText('由 聚会AA分钱计算器 生成', padding, y + 20);
-
-                  const link = document.createElement('a');
-                  link.download = `aa-billing-${new Date().toISOString().slice(0, 10)}.png`;
-                  link.href = canvas.toDataURL('image/png');
-                  link.click();
-              };
-
-              return (
-                  <div className="max-w-6xl mx-auto p-4 sm:p-6 bg-white min-h-screen">
-                      {storageError && (
-                          <div className="mb-4 p-3 bg-red-50 border border-red-200 rounded-lg flex flex-wrap items-center gap-2 text-red-700 text-sm">
-                              <span>⚠️ 数据自动保存失败（可能是隐私模式或存储已满），刷新页面后数据将丢失。</span>
-                              <button onClick={() => setStorageError(false)} className="ml-auto text-red-400 hover:text-red-600">✕</button>
-                          </div>
-                      )}
-                      <div className="mb-8 flex flex-wrap items-start justify-between gap-3">
-                          <div>
-                              <h1 className="text-3xl font-bold text-gray-800 mb-2 flex items-center gap-2">
-                                  <CalculatorIcon />
-                                  聚会AA分钱计算器
-                              </h1>
-                              <p className="text-gray-600">支持全员分摊、部分参与者分摊、个人费用和手动分配</p>
-                          </div>
-                          <button
-                              onClick={clearAllBills}
-                              className="px-4 py-2 bg-red-500 text-white rounded-md hover:bg-red-600 text-sm font-medium whitespace-nowrap"
-                          >
-                              清除所有账单
-                          </button>
-                      </div>
-  
-                      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 lg:gap-6">
-                          {/* 左侧：参与者和费用录入 */}
-                          <div className="lg:col-span-2 space-y-6">
-                              {/* 参与者管理 */}
-                              <div className="bg-gray-50 p-4 sm:p-6 rounded-lg">
-                                  <h2 className="text-xl font-semibold mb-4 flex items-center gap-2">
-                                      <UsersIcon />
-                                      参与者管理
-                                  </h2>
-                                  
-                                  <div className="flex gap-2 mb-4">
-                                      <input
-                                          type="text"
-                                          value={newPersonName}
-                                          onChange={(e) => setNewPersonName(e.target.value)}
-                                          placeholder="输入姓名"
-                                          className="flex-1 px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500"
-                                          onKeyPress={(e) => e.key === 'Enter' && addPerson()}
-                                      />
-                                      <button
-                                          onClick={addPerson}
-                                          className="px-4 py-2 bg-blue-600 text-white rounded-md hover:bg-blue-700 flex items-center gap-1"
-                                      >
-                                          <PlusIcon />
-                                          添加
-                                      </button>
-                                  </div>
-  
-                                  <div className="flex flex-wrap gap-2">
-                                      {people.map((person) => (
-                                          <div key={person} className="flex items-center gap-1 bg-white px-3 py-1 rounded-full border">
-                                              <span className="text-sm">{person}</span>
-                                              <button
-                                                  onClick={() => removePerson(person)}
-                                                  className="text-red-500 hover:text-red-700"
-                                              >
-                                                  <MinusIcon />
-                                              </button>
-                                          </div>
-                                      ))}
-                                  </div>
-                              </div>
-  
-                              {/* 全员共同费用 */}
-                              <div className="bg-gray-50 p-4 sm:p-6 rounded-lg">
-                                  <h2 className="text-xl font-semibold mb-4 flex items-center gap-2">
-                                      <ReceiptIcon />
-                                      全员共同费用
-                                  </h2>
-                                  
-                                  <button
-                                      onClick={addSharedExpense}
-                                      className="mb-4 px-4 py-2 bg-purple-600 text-white rounded-md hover:bg-purple-700 flex items-center gap-1"
-                                  >
-                                      <PlusIcon />
-                                      添加全员费用
-                                  </button>
-  
-                                  <div className="space-y-4">
-                                      {sharedExpenses.map((expense, index) => {
-                                          const totalShares = Object.values(expense.shares || {}).reduce((s, v) => s + v, 0);
-                                          const isWeighted = totalShares > 0 && people.some(p => (expense.shares || {})[p] !== 1);
-                                          return (
-                                              <div key={index} className="border border-gray-200 rounded-lg p-4 bg-white">
-                                                  <div className="flex flex-col sm:flex-row gap-2 mb-3">
-                                                      <input
-                                                          type="text"
-                                                          value={expense.description}
-                                                          onChange={(e) => updateSharedExpense(index, 'description', e.target.value)}
-                                                          placeholder="费用描述"
-                                                          className="flex-1 min-w-0 px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-purple-500"
-                                                      />
-                                                      <div className="flex gap-2 items-center">
-                                                          <div className="relative flex-1 sm:w-40 sm:flex-none min-w-0">
-                                                              <span className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 pointer-events-none">¥</span>
-                                                              <input
-                                                                  type="number"
-                                                                  min="0"
-                                                                  step="0.01"
-                                                                  value={expense.amount}
-                                                                  onChange={(e) => updateSharedExpense(index, 'amount', e.target.value)}
-                                                                  placeholder="输入金额"
-                                                                  className="w-full pl-8 pr-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-purple-500"
-                                                              />
-                                                          </div>
-                                                          <button
-                                                              onClick={() => removeSharedExpense(index)}
-                                                              className="text-red-500 hover:text-red-700 p-1 flex-shrink-0"
-                                                          >
-                                                              <MinusIcon />
-                                                          </button>
-                                                      </div>
-                                                  </div>
-
-                                                  <div className="flex flex-wrap gap-3 items-center">
-                                                      <span className="text-sm text-gray-500">每人份数（份数越多，分摊越多）:</span>
-                                                      {people.map(person => {
-                                                          const personShares = (expense.shares || {})[person] || 1;
-                                                          return (
-                                                              <label key={person} className="flex items-center gap-1 text-sm">
-                                                                  <span className="text-gray-700">{person}</span>
-                                                                  <input
-                                                                      type="number"
-                                                                      min="1"
-                                                                      value={personShares}
-                                                                      onChange={(e) => updateSharedExpenseShares(index, person, e.target.value)}
-                                                                      className="w-12 px-1 py-1.5 border border-purple-300 rounded text-center text-sm focus:outline-none focus:ring-1 focus:ring-purple-500"
-                                                                  />
-                                                                  <span className="text-gray-500 text-sm">份</span>
-                                                              </label>
-                                                          );
-                                                      })}
-                                                  </div>
-
-                                                  {totalShares > 0 && (
-                                                      <div className="mt-2 text-sm text-gray-500 flex flex-wrap gap-3">
-                                                          {people.map(p => {
-                                                              const ps = (expense.shares || {})[p] || 1;
-                                                              return (
-                                                                  <span key={p}>
-                                                                      {p}: ¥{(toAmount(expense.amount) * ps / totalShares).toFixed(2)}
-                                                                      {isWeighted && ps > 1 && <span className="text-purple-600 ml-1">×{ps}份</span>}
-                                                                  </span>
-                                                              );
-                                                          })}
-                                                      </div>
-                                                  )}
-                                              </div>
-                                          );
-                                      })}
-                                  </div>
-                              </div>
-  
-                              {/* 部分参与者费用 */}
-                              <div className="bg-gray-50 p-4 sm:p-6 rounded-lg">
-                                  <h2 className="text-xl font-semibold mb-4 flex items-center gap-2">
-                                      <UserCheckIcon />
-                                      部分参与者费用
-                                  </h2>
-                                  
-                                  <button
-                                      onClick={addPartialExpense}
-                                      className="mb-4 px-4 py-2 bg-indigo-600 text-white rounded-md hover:bg-indigo-700 flex items-center gap-1"
-                                  >
-                                      <PlusIcon />
-                                      添加部分费用
-                                  </button>
-  
-                                  <div className="space-y-4">
-                                      {partialExpenses.map((expense, index) => (
-                                          <div key={index} className="border border-gray-200 rounded-lg p-4 bg-white">
-                                              <div className="flex flex-col sm:flex-row gap-2 mb-3">
-                                                  <input
-                                                      type="text"
-                                                      value={expense.description}
-                                                      onChange={(e) => updatePartialExpense(index, 'description', e.target.value)}
-                                                      placeholder="费用描述"
-                                                      className="flex-1 min-w-0 px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                                                  />
-                                                  <div className="flex gap-2 items-center">
-                                                      <div className="relative flex-1 sm:w-40 sm:flex-none min-w-0">
-                                                          <span className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 pointer-events-none">¥</span>
-                                                          <input
-                                                              type="number"
-                                                              min="0"
-                                                              step="0.01"
-                                                              value={expense.amount}
-                                                              onChange={(e) => updatePartialExpense(index, 'amount', e.target.value)}
-                                                              placeholder="输入金额"
-                                                              className="w-full pl-8 pr-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                                                          />
-                                                      </div>
-                                                      <button
-                                                          onClick={() => removePartialExpense(index)}
-                                                          className="text-red-500 hover:text-red-700 p-1 flex-shrink-0"
-                                                      >
-                                                          <MinusIcon />
-                                                      </button>
-                                                  </div>
-                                              </div>
-                                              
-                                              <div className="flex flex-wrap gap-2 items-center">
-                                                  <span className="text-sm text-gray-600 mr-2">参与者:</span>
-                                                  {people.map((person) => {
-                                                      const entry = expense.participants.find(p => p.name === person);
-                                                      const isParticipant = !!entry;
-                                                      return (
-                                                          <div key={person} className="flex items-center gap-1">
-                                                              <button
-                                                                  onClick={() => togglePartialParticipant(index, person)}
-                                                                  className={`px-3 py-1.5 text-sm rounded-full transition-colors ${
-                                                                      isParticipant
-                                                                          ? 'bg-indigo-100 text-indigo-800 border border-indigo-300'
-                                                                          : 'bg-gray-100 text-gray-600 border border-gray-300 hover:bg-gray-200'
-                                                                  }`}
-                                                              >
-                                                                  {person}
-                                                              </button>
-                                                              {isParticipant && (
-                                                                  <div className="flex items-center gap-0.5">
-                                                                      <input
-                                                                          type="number"
-                                                                          min="1"
-                                                                          value={entry.shares}
-                                                                          onChange={(e) => updatePartialParticipantShares(index, person, e.target.value)}
-                                                                          className="w-12 px-1 py-1 border border-indigo-300 rounded text-center text-sm focus:outline-none focus:ring-1 focus:ring-indigo-500"
-                                                                      />
-                                                                      <span className="text-sm text-gray-500">份</span>
-                                                                  </div>
-                                                              )}
-                                                          </div>
-                                                      );
-                                                  })}
-                                              </div>
-
-                                              {expense.participants.length > 0 && (
-                                                  <div className="mt-2 text-sm text-gray-600 flex flex-wrap gap-2">
-                                                      {(() => {
-                                                          const totalShares = expense.participants.reduce((s, p) => s + p.shares, 0);
-                                                          return expense.participants.map(p => (
-                                                              <span key={p.name}>
-                                                                  {p.name}: ¥{(toAmount(expense.amount) * p.shares / totalShares).toFixed(2)}
-                                                                  {p.shares > 1 && <span className="text-indigo-600 ml-1">×{p.shares}份</span>}
-                                                              </span>
-                                                          ));
-                                                      })()}
-                                                  </div>
-                                              )}
-                                          </div>
-                                      ))}
-                                  </div>
-                              </div>
-  
-                              {/* 个人费用 */}
-                              <div className="bg-gray-50 p-4 sm:p-6 rounded-lg">
-                                  <h2 className="text-xl font-semibold mb-4 flex items-center gap-2">
-                                      <ReceiptIcon />
-                                      个人费用
-                                  </h2>
-                                  
-                                  <button
-                                      onClick={addIndividualExpense}
-                                      className="mb-4 px-4 py-2 bg-orange-600 text-white rounded-md hover:bg-orange-700 flex items-center gap-1"
-                                  >
-                                      <PlusIcon />
-                                      添加个人费用
-                                  </button>
-  
-                                  <div className="space-y-3">
-                                      {individualExpenses.map((expense, index) => (
-                                          <div key={index} className="flex flex-col sm:flex-row gap-2">
-                                              <div className="flex gap-2 items-center flex-1 min-w-0">
-                                                  <select
-                                                      value={expense.person}
-                                                      onChange={(e) => updateIndividualExpense(index, 'person', e.target.value)}
-                                                      className="w-20 flex-shrink-0 px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-orange-500"
-                                                  >
-                                                      {people.map(person => (
-                                                          <option key={person} value={person}>{person}</option>
-                                                      ))}
-                                                  </select>
-                                                  <input
-                                                      type="text"
-                                                      value={expense.description}
-                                                      onChange={(e) => updateIndividualExpense(index, 'description', e.target.value)}
-                                                      placeholder="费用描述"
-                                                      className="flex-1 min-w-0 px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-orange-500"
-                                                  />
-                                              </div>
-                                              <div className="flex gap-2 items-center">
-                                                  <div className="relative flex-1 sm:w-40 sm:flex-none min-w-0">
-                                                      <span className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 pointer-events-none">¥</span>
-                                                      <input
-                                                          type="number"
-                                                          min="0"
-                                                          step="0.01"
-                                                          value={expense.amount}
-                                                          onChange={(e) => updateIndividualExpense(index, 'amount', e.target.value)}
-                                                          placeholder="输入金额"
-                                                          className="w-full pl-8 pr-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-orange-500"
-                                                      />
-                                                  </div>
-                                                  <button
-                                                      onClick={() => removeIndividualExpense(index)}
-                                                      className="text-red-500 hover:text-red-700 p-1 flex-shrink-0"
-                                                  >
-                                                      <MinusIcon />
-                                                  </button>
-                                              </div>
-                                          </div>
-                                      ))}
-                                  </div>
-                              </div>
-
-                              {/* 手动分配费用 */}
-                              <div className="bg-gray-50 p-4 sm:p-6 rounded-lg">
-                                  <h2 className="text-xl font-semibold mb-1 flex items-center gap-2">
-                                      <ReceiptIcon />
-                                      手动分配费用
-                                  </h2>
-                                  <p className="text-sm text-gray-500 mb-4">直接填写每人应付金额，适合账单已知各自份额的场景</p>
-
-                                  <button
-                                      onClick={addManualExpense}
-                                      className="mb-4 px-4 py-2 bg-teal-600 text-white rounded-md hover:bg-teal-700 flex items-center gap-1"
-                                  >
-                                      <PlusIcon />
-                                      添加手动账单
-                                  </button>
-
-                                  <div className="space-y-4">
-                                      {manualExpenses.map((expense, index) => {
-                                          const total = Object.values(expense.amounts).reduce((s, v) => s + toAmount(v), 0);
-                                          return (
-                                              <div key={index} className="border border-gray-200 rounded-lg p-4 bg-white">
-                                                  <div className="flex gap-2 items-center mb-3">
-                                                      <input
-                                                          type="text"
-                                                          value={expense.description}
-                                                          onChange={(e) => updateManualExpenseDescription(index, e.target.value)}
-                                                          placeholder="账单描述"
-                                                          className="flex-1 px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-500"
-                                                      />
-                                                      <button
-                                                          onClick={() => removeManualExpense(index)}
-                                                          className="text-red-500 hover:text-red-700 p-1"
-                                                      >
-                                                          <MinusIcon />
-                                                      </button>
-                                                  </div>
-
-                                                  <div className="space-y-2">
-                                                      {people.map(person => (
-                                                          <div key={person} className="flex items-center gap-2">
-                                                              <span className="text-sm text-gray-700 w-16 shrink-0 truncate">{person}</span>
-                                                              <input
-                                                                  type="number"
-                                                                  min="0"
-                                                                  step="0.01"
-                                                                  value={expense.amounts[person] || ''}
-                                                                  onChange={(e) => updateManualExpenseAmount(index, person, e.target.value)}
-                                                                  placeholder="输入金额"
-                                                                  className="flex-1 min-w-0 px-3 py-1.5 border border-gray-300 rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-teal-500"
-                                                              />
-                                                              <span className="text-xs text-gray-400 shrink-0">元</span>
-                                                          </div>
-                                                      ))}
-                                                  </div>
-
-                                                  <div className="mt-2 text-sm text-gray-500 text-right">
-                                                      合计: <span className="font-mono text-teal-700 font-medium">¥{total.toFixed(2)}</span>
-                                                  </div>
-                                              </div>
-                                          );
-                                      })}
-                                  </div>
-                              </div>
-
-                              {/* 整体折扣 */}
-                              <div className="bg-gray-50 p-4 sm:p-6 rounded-lg">
-                                  <h2 className="text-xl font-semibold mb-1 flex items-center gap-2">
-                                      <TagIcon />
-                                      整体折扣
-                                  </h2>
-                                  <p className="text-sm text-gray-500 mb-4">最后统一支付账单时如有整体优惠（例如商家折扣、满减），开启后会按每人应付金额的比例自动分摊到每个人</p>
-
-                                  <label className="flex items-center gap-2 mb-3 cursor-pointer select-none">
-                                      <input
-                                          type="checkbox"
-                                          checked={discountEnabled}
-                                          onChange={(e) => setDiscountEnabled(e.target.checked)}
-                                          className="w-4 h-4 text-pink-600 border-gray-300 rounded focus:ring-pink-500"
-                                      />
-                                      <span className="text-sm font-medium text-gray-700">启用整体折扣</span>
-                                  </label>
-
-                                  {discountEnabled && (
-                                      <div className="flex flex-wrap gap-2 items-center">
-                                          <select
-                                              value={discountType}
-                                              onChange={(e) => setDiscountType(e.target.value)}
-                                              className="px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-pink-500"
-                                          >
-                                              <option value="percent">按比例（%）</option>
-                                              <option value="amount">按金额（元）</option>
-                                              <option value="secondHalf">第二件半价</option>
-                                          </select>
-                                          {discountType === 'secondHalf' ? (
-                                              <>
-                                                  <div className="w-full space-y-2">
-                                                      {[0, 1].map((idx) => (
-                                                          <div key={idx} className="flex gap-2 items-center">
-                                                              <span className="text-sm text-gray-600 w-14 shrink-0">第{idx + 1}件</span>
-                                                              <select
-                                                                  value={secondHalfOwner(secondHalfItems[idx], idx)}
-                                                                  onChange={(e) => setSecondHalfItems(secondHalfItems.map((it, j) => j === idx ? { ...it, person: e.target.value } : it))}
-                                                                  className="px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-pink-500"
-                                                                  aria-label={`第${idx + 1}件商品购买人`}
-                                                              >
-                                                                  {people.map((name) => <option key={name} value={name}>{name}</option>)}
-                                                              </select>
-                                                              <input
-                                                                  type="number"
-                                                                  min="0"
-                                                                  value={secondHalfItems[idx].price}
-                                                                  onChange={(e) => setSecondHalfItems(secondHalfItems.map((it, j) => j === idx ? { ...it, price: e.target.value } : it))}
-                                                                  placeholder={`第${idx + 1}件原价`}
-                                                                  className="flex-1 min-w-0 px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-pink-500"
-                                                              />
-                                                              <span className="text-sm text-gray-500">元</span>
-                                                          </div>
-                                                      ))}
-                                                      <p className="text-xs text-gray-500">这两件商品会自动计入购买人的应付金额，不用再重复录入费用。</p>
-                                                  </div>
-                                              </>
-                                          ) : (<>
-                                          <input
-                                              type="number"
-                                              min="0"
-                                              max={discountType === 'percent' ? 100 : undefined}
-                                              value={discountValue}
-                                              onChange={(e) => setDiscountValue(e.target.value)}
-                                              placeholder={discountType === 'percent' ? '如：10 表示优惠10%' : '如：50 表示优惠50元'}
-                                              className="flex-1 min-w-0 px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-pink-500"
-                                          />
-                                          <span className="text-sm text-gray-500">{discountType === 'percent' ? '%' : '元'}</span>
-                                          </>)}
-                                      </div>
-                                  )}
-
-                                  {discountEnabled && discountAmount > 0 && (
-                                      <div className="mt-3 text-sm text-pink-700 bg-pink-50 border border-pink-200 rounded-md px-3 py-2">
-                                          共优惠 ¥{discountAmount.toFixed(2)}，实际应付合计 ¥{finalTotalAmount.toFixed(2)}
-                                      </div>
-                                  )}
-
-                                  {explainLines.length > 0 && (
-                                      <details className="mt-3 text-sm text-gray-700 bg-gray-50 border border-gray-200 rounded-md px-3 py-2" open>
-                                          <summary className="cursor-pointer font-medium">计算逻辑</summary>
-                                          <ol className="mt-2 space-y-1 list-none">
-                                              {explainLines.map((line, i) => <li key={i}>{line}</li>)}
-                                          </ol>
-                                      </details>
-                                  )}
-                              </div>
-
-                              {/* 分享结算结果 */}
-                              <div className="bg-gray-50 p-4 sm:p-6 rounded-lg">
-                                  <h2 className="text-xl font-semibold mb-1 flex items-center gap-2">
-                                      <ShareIcon />
-                                      分享结算结果
-                                  </h2>
-                                  <p className="text-sm text-gray-500 mb-4">通常由一人先垫付账单，其他人再把各自应付金额转给这个人。选择收款人后可一键复制文本或生成图片，方便发到群里</p>
-
-                                  {people.length > 0 ? (
-                                      <React.Fragment>
-                                          <div className="flex items-center gap-2 mb-4">
-                                              <span className="text-sm text-gray-600 shrink-0">收款人（代付人）：</span>
-                                              <select
-                                                  value={effectivePayer}
-                                                  onChange={(e) => setPayerName(e.target.value)}
-                                                  className="px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-cyan-500"
-                                              >
-                                                  {people.map(person => (
-                                                      <option key={person} value={person}>{person}</option>
-                                                  ))}
-                                              </select>
-                                          </div>
-
-                                          <textarea
-                                              readOnly
-                                              value={shareText}
-                                              rows={Math.min(12, shareText.split('\n').length + 1)}
-                                              className="w-full px-3 py-2 mb-3 border border-gray-300 rounded-md font-mono text-sm text-gray-700 bg-white resize-none focus:outline-none focus:ring-2 focus:ring-cyan-500"
-                                          />
-
-                                          <div className="flex flex-wrap gap-2">
-                                              <button
-                                                  onClick={copyShareText}
-                                                  className="px-4 py-2 bg-cyan-600 text-white rounded-md hover:bg-cyan-700 text-sm font-medium"
-                                              >
-                                                  {shareCopied ? '已复制 ✓' : '复制文本'}
-                                              </button>
-                                              <button
-                                                  onClick={downloadShareImage}
-                                                  className="px-4 py-2 bg-cyan-100 text-cyan-800 border border-cyan-300 rounded-md hover:bg-cyan-200 text-sm font-medium"
-                                              >
-                                                  保存为图片
-                                              </button>
-                                          </div>
-                                      </React.Fragment>
-                                  ) : (
-                                      <p className="text-sm text-gray-400">请先添加参与者</p>
-                                  )}
-                              </div>
-                          </div>
-
-                          {/* 右侧：计算结果 */}
-                          <div className="space-y-6">
-                              <div className="bg-blue-50 p-6 rounded-lg">
-                                  <h2 className="text-xl font-semibold mb-4 text-blue-800">
-                                      分摊结果
-                                  </h2>
-                                  
-                                  <div className="space-y-4">
-                                      {discountedResults.map((person) => (
-                                          <div key={person.name} className="bg-white p-4 rounded-lg shadow-sm">
-                                              <div className="font-semibold text-gray-800 mb-2">{person.name}</div>
-                                              <div className="space-y-1 text-sm">
-                                                  <div className="flex justify-between">
-                                                      <span className="text-gray-600">全员分摊：</span>
-                                                      <span className="font-mono">¥{person.sharedAmount.toFixed(2)}</span>
-                                                  </div>
-                                                  <div className="flex justify-between">
-                                                      <span className="text-gray-600">部分分摊：</span>
-                                                      <span className="font-mono">¥{person.partialAmount.toFixed(2)}</span>
-                                                  </div>
-                                                  <div className="flex justify-between">
-                                                      <span className="text-gray-600">个人费用：</span>
-                                                      <span className="font-mono">¥{person.individualAmount.toFixed(2)}</span>
-                                                  </div>
-                                                  <div className="flex justify-between">
-                                                      <span className="text-gray-600">手动分配：</span>
-                                                      <span className="font-mono">¥{person.manualAmount.toFixed(2)}</span>
-                                                  </div>
-                                                  {person.couponAmount > 0 && (
-                                                      <div className="flex justify-between">
-                                                          <span className="text-gray-600">第二件半价商品：</span>
-                                                          <span className="font-mono">¥{person.couponAmount.toFixed(2)}</span>
-                                                      </div>
-                                                  )}
-                                                  <div className="flex justify-between font-semibold text-blue-600 border-t pt-1">
-                                                      <span>应付总额：</span>
-                                                      <span className="font-mono">¥{person.totalAmount.toFixed(2)}</span>
-                                                  </div>
-                                                  {discountEnabled && discountAmount > 0 && (
-                                                      <React.Fragment>
-                                                          <div className="flex justify-between text-pink-600">
-                                                              <span>整体折扣：</span>
-                                                              <span className="font-mono">-¥{person.discountAmount.toFixed(2)}</span>
-                                                          </div>
-                                                          <div className="flex justify-between font-semibold text-green-700 border-t pt-1">
-                                                              <span>实付金额：</span>
-                                                              <span className="font-mono">¥{person.finalAmount.toFixed(2)}</span>
-                                                          </div>
-                                                      </React.Fragment>
-                                                  )}
-                                              </div>
-                                          </div>
-                                      ))}
-                                  </div>
-
-                                  <div className="mt-6 p-4 bg-green-100 rounded-lg space-y-1">
-                                      <div className="flex justify-between items-center">
-                                          <span className="text-green-800 font-semibold">总费用：</span>
-                                          <span className={`text-green-800 font-bold text-lg font-mono ${discountEnabled && discountAmount > 0 ? 'line-through opacity-60' : ''}`}>¥{totalAmount.toFixed(2)}</span>
-                                      </div>
-                                      {discountEnabled && discountAmount > 0 && (
-                                          <React.Fragment>
-                                              <div className="flex justify-between items-center text-pink-700">
-                                                  <span className="font-semibold">整体折扣：</span>
-                                                  <span className="font-bold font-mono">-¥{discountAmount.toFixed(2)}</span>
-                                              </div>
-                                              <div className="flex justify-between items-center">
-                                                  <span className="text-green-800 font-semibold">实收总额：</span>
-                                                  <span className="text-green-800 font-bold text-lg font-mono">¥{finalTotalAmount.toFixed(2)}</span>
-                                              </div>
-                                          </React.Fragment>
-                                      )}
-                                  </div>
-                              </div>
-  
-                              {/* 费用明细 */}
-                              <div className="bg-gray-50 p-4 sm:p-6 rounded-lg">
-                                  <h2 className="text-xl font-semibold mb-4 text-gray-800">费用明细</h2>
-                                  
-                                  {sharedExpenses.length > 0 && (
-                                      <div className="mb-4">
-                                          <h3 className="font-semibold text-purple-600 mb-2">全员共同费用</h3>
-                                          <div className="space-y-2">
-                                              {sharedExpenses.map((expense, index) => {
-                                                  const totalShares = Object.values(expense.shares || {}).reduce((s, v) => s + v, 0);
-                                                  const isWeighted = people.some(p => (expense.shares || {})[p] !== 1);
-                                                  return (
-                                                      <div key={index} className="text-sm">
-                                                          <div className="flex justify-between">
-                                                              <span className="min-w-0 truncate mr-2">{expense.description || '未命名费用'}</span>
-                                                              <span className="font-mono shrink-0">¥{toAmount(expense.amount).toFixed(2)}</span>
-                                                          </div>
-                                                          {isWeighted && totalShares > 0 && (
-                                                              <div className="text-xs text-gray-500 ml-2 break-all">
-                                                                  {people.map(p => p + '×' + ((expense.shares || {})[p] || 1) + '份').join('  ')}
-                                                              </div>
-                                                          )}
-                                                      </div>
-                                                  );
-                                              })}
-                                          </div>
-                                      </div>
-                                  )}
-  
-                                  {partialExpenses.length > 0 && (
-                                      <div className="mb-4">
-                                          <h3 className="font-semibold text-indigo-600 mb-2">部分参与者费用</h3>
-                                          <div className="space-y-2">
-                                              {partialExpenses.map((expense, index) => (
-                                                  <div key={index} className="text-sm">
-                                                      <div className="flex justify-between">
-                                                          <span className="min-w-0 truncate mr-2">{expense.description || '未命名费用'}</span>
-                                                          <span className="font-mono shrink-0">¥{toAmount(expense.amount).toFixed(2)}</span>
-                                                      </div>
-                                                      <div className="text-xs text-gray-500 ml-2 break-all">
-                                                          参与者: {expense.participants.map(p => p.shares > 1 ? `${p.name}×${p.shares}份` : p.name).join(', ')}
-                                                      </div>
-                                                  </div>
-                                              ))}
-                                          </div>
-                                      </div>
-                                  )}
-  
-                                  {individualExpenses.length > 0 && (
-                                      <div>
-                                          <h3 className="font-semibold text-orange-600 mb-2">个人费用</h3>
-                                          <div className="space-y-2">
-                                              {individualExpenses.map((expense, index) => (
-                                                  <div key={index} className="flex justify-between text-sm">
-                                                      <span className="min-w-0 truncate mr-2">{expense.person} - {expense.description || '未命名费用'}</span>
-                                                      <span className="font-mono shrink-0">¥{toAmount(expense.amount).toFixed(2)}</span>
-                                                  </div>
-                                              ))}
-                                          </div>
-                                      </div>
-                                  )}
-
-                                  {manualExpenses.length > 0 && (
-                                      <div className="mt-4">
-                                          <h3 className="font-semibold text-teal-600 mb-2">手动分配费用</h3>
-                                          <div className="space-y-2">
-                                              {manualExpenses.map((expense, index) => {
-                                                  const total = Object.values(expense.amounts).reduce((s, v) => s + toAmount(v), 0);
-                                                  return (
-                                                      <div key={index} className="text-sm">
-                                                          <div className="flex justify-between">
-                                                              <span className="min-w-0 truncate mr-2">{expense.description || '未命名费用'}</span>
-                                                              <span className="font-mono shrink-0">¥{total.toFixed(2)}</span>
-                                                          </div>
-                                                          <div className="text-xs text-gray-500 ml-2 break-all">
-                                                              {Object.entries(expense.amounts)
-                                                                  .filter(([, v]) => toAmount(v) > 0)
-                                                                  .map(([name, v]) => `${name}: ¥${toAmount(v).toFixed(2)}`)
-                                                                  .join('  ')}
-                                                          </div>
-                                                      </div>
-                                                  );
-                                              })}
-                                          </div>
-                                      </div>
-                                  )}
-                              </div>
-                          </div>
-                      </div>
-                  </div>
-              );
-          }
-  
-          // 渲染应用
-          const root = ReactDOM.createRoot(document.getElementById('root'));
-          root.render(<AABillCalculator />);
-      </script>
-  </body>
-  </html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' https://unpkg.com https://cdn.tailwindcss.com; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'self'; form-action 'none'; frame-ancestors 'none'; upgrade-insecure-requests;">
+    <title>聚会AA分钱计算器</title>
+    <script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <script src="split.js"></script>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto', 'Oxygen', sans-serif; }</style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+const { useState, useEffect, useMemo } = React;
+const DEFAULT_PEOPLE = ['小明', '小红', '小刚'];
+const STORAGE_KEY = 'aa-billing-data';
+const blankItems = () => [{ person: '', price: '' }, { person: '', price: '' }];
+const isObj = (v) => Object.prototype.toString.call(v) === '[object Object]';
+const str = (v) => typeof v === 'string' ? v : '';
+const list = (v) => Array.isArray(v) ? v : [];
+const sanitizeShares = (value) => { const n = Number.parseInt(value, 10); return Number.isFinite(n) ? Math.min(999, Math.max(1, n)) : 1; };
+const sanitizeMap = (source, people, clean) => Object.fromEntries(people.map((p) => [p, clean(isObj(source) ? source[p] : undefined)]));
+const sanitizeLoadedData = (data) => {
+    if (!isObj(data)) return null;
+    const people = Array.isArray(data.people) ? [...new Set(data.people.filter((p) => typeof p === 'string').map((p) => p.trim()).filter(Boolean))] : DEFAULT_PEOPLE;
+    const base = (exp) => ({ description: str(exp && exp.description), amount: str(exp && exp.amount) });
+    return {
+        people,
+        sharedExpenses: list(data.sharedExpenses).map((exp) => ({ ...base(exp), shares: sanitizeMap(exp && exp.shares, people, sanitizeShares) })),
+        partialExpenses: list(data.partialExpenses).map((exp) => ({ ...base(exp), participants: list(exp && exp.participants).filter((p) => p && people.includes(p.name)).map((p) => ({ name: p.name, shares: sanitizeShares(p.shares) })) })),
+        individualExpenses: list(data.individualExpenses).filter((exp) => exp && people.includes(exp.person)).map((exp) => ({ person: exp.person, ...base(exp) })),
+        manualExpenses: list(data.manualExpenses).map((exp) => ({ description: str(exp && exp.description), amounts: sanitizeMap(exp && exp.amounts, people, str) })),
+        discountEnabled: !!data.discountEnabled,
+        discountType: ['amount', 'secondHalf'].includes(data.discountType) ? data.discountType : 'percent',
+        secondHalfItems: [0, 1].map((i) => { const item = list(data.secondHalfItems)[i]; return { person: item && people.includes(item.person) ? item.person : '', price: str(item ? item.price : list(data.secondHalfPrices)[i]) }; }),
+        discountValue: str(data.discountValue),
+        payerName: people.includes(data.payerName) ? data.payerName : '',
+    };
+};
+const loadFromStorage = () => {
+    try { const saved = localStorage.getItem(STORAGE_KEY); if (saved) return sanitizeLoadedData(JSON.parse(saved)); }
+    catch (e) { console.error('[aa-billing] 读取本地存储失败:', e); }
+    return null;
+};
+const saveToStorage = (data) => {
+    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(data)); return true; }
+    catch (e) { console.error('[aa-billing] 保存到本地存储失败:', e); return false; }
+};
+// 金额在输入过程中以字符串保存（保证输入框为空时能显示提示、可正常输入小数），参与计算时再转为数字
+const toAmount = (value) => { const n = Number(value); return Number.isFinite(n) && n > 0 ? n : 0; };
+const sharesWeighted = (exp, people) => sumOf(Object.values(exp.shares)) > 0 && people.some((p) => exp.shares[p] !== 1);
+const money = (n) => `¥${n.toFixed(2)}`;
+const sumOf = (values) => values.reduce((s, v) => s + v, 0);
+const updateAt = (setter, items, index, patch) => setter(items.map((item, i) => i === index ? { ...item, ...patch } : item));
+const removeAt = (setter, items, index) => setter(items.filter((_, i) => i !== index));
+// 图标：[尺寸, 内部 SVG]，均为写死的常量字符串
+const USER = '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"></path><circle cx="9" cy="7" r="4"></circle>';
+const ICONS = {
+    plus: [16, '<line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line>'],
+    minus: [16, '<line x1="5" y1="12" x2="19" y2="12"></line>'],
+    calculator: [24, '<rect x="4" y="2" width="16" height="20" rx="2"></rect><line x1="8" y1="6" x2="16" y2="6"></line><line x1="16" y1="10" x2="8" y2="10"></line><line x1="8" y1="14" x2="12" y2="14"></line><line x1="8" y1="18" x2="12" y2="18"></line><circle cx="16" cy="16" r="2"></circle>'],
+    users: [20, USER + '<path d="M22 21v-2a4 4 0 0 0-3-3.87"></path><path d="M16 3.13a4 4 0 0 1 0 7.75"></path>'],
+    userCheck: [20, USER + '<polyline points="16,11 18,13 22,9"></polyline>'],
+    receipt: [20, '<path d="M4 2v20l2-1 2 1 2-1 2 1 2-1 2 1 2-1 2 1V2l-2 1-2-1-2 1-2-1-2 1-2-1-2 1Z"></path><path d="M16 8h-6a2 2 0 1 0 0 4h4a2 2 0 1 1 0 4H8"></path><path d="M12 18V6"></path>'],
+    tag: [20, '<path d="M12 2H2v10l9.29 9.29a1 1 0 0 0 1.42 0l8.58-8.58a1 1 0 0 0 0-1.42L12 2Z"></path><circle cx="7" cy="7" r="1.5" fill="currentColor" stroke="none"></circle>'],
+    share: [20, '<circle cx="18" cy="5" r="3"></circle><circle cx="6" cy="12" r="3"></circle><circle cx="18" cy="19" r="3"></circle><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"></line><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"></line>'],
+};
+const Icon = ({ name }) => <svg width={ICONS[name][0]} height={ICONS[name][0]} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" dangerouslySetInnerHTML={{ __html: ICONS[name][1] }} />;
+// 输入框 / 下拉框的通用样式；pre 为额外的前置样式
+const inputCls = (color, pre = 'flex-1 min-w-0') => `${pre ? pre + ' ' : ''}px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-${color}-500`;
+const PersonOptions = ({ people }) => people.map((name) => <option key={name} value={name}>{name}</option>);
+const AddButton = ({ color, onClick, mb = true, children }) => (
+    <button onClick={onClick} className={`${mb ? 'mb-4 ' : ''}px-4 py-2 bg-${color}-600 text-white rounded-md hover:bg-${color}-700 flex items-center gap-1`}><Icon name="plus" />{children}</button>
+);
+const RemoveButton = ({ onClick, cls = 'p-1 flex-shrink-0' }) => <button onClick={onClick} className={`text-red-500 hover:text-red-700${cls ? ' ' + cls : ''}`}><Icon name="minus" /></button>;
+const Card = ({ title, icon, desc, add, space, children }) => (
+    <div className="bg-gray-50 p-4 sm:p-6 rounded-lg">
+        <h2 className={`text-xl font-semibold ${desc ? 'mb-1' : 'mb-4'} flex items-center gap-2`}><Icon name={icon} />{title}</h2>
+        {desc && <p className="text-sm text-gray-500 mb-4">{desc}</p>}
+        {add && <AddButton color={add[0]} onClick={add[1]}>{add[2]}</AddButton>}
+        {space ? <div className={space}>{children}</div> : children}
+    </div>
+);
+const ItemBox = ({ children }) => <div className="border border-gray-200 rounded-lg p-4 bg-white">{children}</div>;
+const AmountRow = ({ color, amount, onAmount, onRemove }) => (
+    <div className="flex gap-2 items-center">
+        <div className="relative flex-1 sm:w-40 sm:flex-none min-w-0">
+            <span className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 pointer-events-none">¥</span>
+            <input type="number" min="0" step="0.01" value={amount} onChange={(e) => onAmount(e.target.value)} placeholder="输入金额"
+                className={`w-full pl-8 pr-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-${color}-500`} />
+        </div>
+        <RemoveButton onClick={onRemove} />
+    </div>
+);
+const ExpenseHead = ({ color, expense, onChange, onRemove }) => (
+    <div className="flex flex-col sm:flex-row gap-2 mb-3">
+        <input type="text" value={expense.description} onChange={(e) => onChange({ description: e.target.value })} placeholder="费用描述" className={inputCls(color)} />
+        <AmountRow color={color} amount={expense.amount} onAmount={(amount) => onChange({ amount })} onRemove={onRemove} />
+    </div>
+);
+// 分摊结果 / 合计中的一行：outer 为外层附加类名，其余为左右文字的类名
+const Row = ({ label, value, outer = 'flex justify-between', labelCls, valueCls = 'font-mono' }) => (
+    <div className={outer}><span className={labelCls}>{label}</span><span className={valueCls}>{value}</span></div>
+);
+const DetailItem = ({ name, amount, sub }) => {
+    const cells = [<span key="n" className="min-w-0 truncate mr-2">{name || '未命名费用'}</span>, <span key="a" className="font-mono shrink-0">{money(amount)}</span>];
+    if (sub === undefined) return <div className="flex justify-between text-sm">{cells}</div>;
+    return <div className="text-sm"><div className="flex justify-between">{cells}</div>{typeof sub === 'string' && <div className="text-xs text-gray-500 ml-2 break-all">{sub}</div>}</div>;
+};
+const DetailGroup = ({ title, color, cls, children }) => (
+    <div className={cls}><h3 className={`font-semibold text-${color}-600 mb-2`}>{title}</h3><div className="space-y-2">{children}</div></div>
+);
+function AABillCalculator() {
+    const saved = useMemo(loadFromStorage, []);
+    const S = (key, fallback) => useState(saved ? saved[key] : fallback);
+    const [storageError, setStorageError] = useState(false);
+    const [newPersonName, setNewPersonName] = useState('');
+    const [shareCopied, setShareCopied] = useState(false);
+    const [people, setPeople] = S('people', DEFAULT_PEOPLE);
+    const [sharedExpenses, setSharedExpenses] = S('sharedExpenses', []);
+    const [partialExpenses, setPartialExpenses] = S('partialExpenses', []);
+    const [individualExpenses, setIndividualExpenses] = S('individualExpenses', []);
+    const [manualExpenses, setManualExpenses] = S('manualExpenses', []);
+    // 整体折扣：最后支付账单时的整体优惠，会按每人应付金额的比例分摊；类型为 percent | amount | secondHalf
+    const [discountEnabled, setDiscountEnabled] = S('discountEnabled', false);
+    const [discountType, setDiscountType] = S('discountType', 'percent');
+    const [discountValue, setDiscountValue] = S('discountValue', '');
+    const [secondHalfItems, setSecondHalfItems] = S('secondHalfItems', blankItems());
+    // 第二件半价：两件商品（购买人 + 原价），较低价的一件半价，并自动计入购买人的应付金额；收款人：代付账单的人
+    const [payerName, setPayerName] = S('payerName', '');
+    useEffect(() => {
+        setStorageError(!saveToStorage({ people, sharedExpenses, partialExpenses, individualExpenses, manualExpenses, discountEnabled, discountType, discountValue, secondHalfItems, payerName }));
+    }, [people, sharedExpenses, partialExpenses, individualExpenses, manualExpenses, discountEnabled, discountType, discountValue, secondHalfItems, payerName]);
+    const clearAllBills = () => {
+        if (!window.confirm('确定要清除所有账单吗？此操作不可撤销。')) return;
+        [setSharedExpenses, setPartialExpenses, setIndividualExpenses, setManualExpenses].forEach((set) => set([]));
+        setDiscountEnabled(false); setDiscountType('percent'); setDiscountValue(''); setSecondHalfItems(blankItems()); setPayerName('');
+    };
+    const addPerson = () => {
+        const name = newPersonName.trim();
+        if (!name || people.includes(name)) return;
+        setPeople([...people, name]);
+        setSharedExpenses(sharedExpenses.map((exp) => ({ ...exp, shares: { ...exp.shares, [name]: 1 } })));
+        setManualExpenses(manualExpenses.map((exp) => ({ ...exp, amounts: { ...exp.amounts, [name]: '' } })));
+        setNewPersonName('');
+    };
+    const removePerson = (name) => {
+        const without = (obj) => Object.fromEntries(Object.entries(obj).filter(([key]) => key !== name));
+        setPeople(people.filter((p) => p !== name));
+        setIndividualExpenses(individualExpenses.filter((exp) => exp.person !== name));
+        setSharedExpenses(sharedExpenses.map((exp) => ({ ...exp, shares: without(exp.shares) })));
+        setPartialExpenses(partialExpenses.map((exp) => ({ ...exp, participants: exp.participants.filter((p) => p.name !== name) })));
+        setManualExpenses(manualExpenses.map((exp) => ({ ...exp, amounts: without(exp.amounts) })));
+    };
+    const eachPerson = (value) => Object.fromEntries(people.map((p) => [p, value]));
+    const addSharedExpense = () => setSharedExpenses([...sharedExpenses, { description: '', amount: '', shares: eachPerson(1) }]);
+    const addPartialExpense = () => setPartialExpenses([...partialExpenses, { description: '', amount: '', participants: [{ name: people[0], shares: 1 }] }]);
+    const addIndividualExpense = () => setIndividualExpenses([...individualExpenses, { person: people[0], description: '', amount: '' }]);
+    const addManualExpense = () => setManualExpenses([...manualExpenses, { description: '', amounts: eachPerson('') }]);
+    const togglePartialParticipant = (index, name) => {
+        const { participants } = partialExpenses[index]; updateAt(setPartialExpenses, partialExpenses, index, { participants: participants.some((p) => p.name === name) ? participants.filter((p) => p.name !== name) : [...participants, { name, shares: 1 }] });
+    };
+    // 第二件半价商品的购买人：未选择或已被删除时，按顺序默认分给第 1、2 位参与者
+    const secondHalfActive = discountEnabled && discountType === 'secondHalf';
+    const secondHalfOwner = (item, idx) => people.includes(item.person) ? item.person : (people[idx % Math.max(people.length, 1)] || '');
+    const updateSecondHalf = (idx, patch) => updateAt(setSecondHalfItems, secondHalfItems, idx, patch);
+    const results = useMemo(() => people.map((person) => {
+        const sharedAmount = sumOf(sharedExpenses.map((exp) => {
+            const totalShares = sumOf(Object.values(exp.shares));
+            return toAmount(exp.amount) * (exp.shares[person] || 1) / (totalShares > 0 ? totalShares : people.length);
+        }));
+        const partialAmount = sumOf(partialExpenses.map((exp) => {
+            const totalShares = sumOf(exp.participants.map((p) => p.shares));
+            const entry = exp.participants.find((p) => p.name === person);
+            return entry && totalShares > 0 ? toAmount(exp.amount) * entry.shares / totalShares : 0;
+        }));
+        const individualAmount = sumOf(individualExpenses.filter((exp) => exp.person === person).map((exp) => toAmount(exp.amount)));
+        const manualAmount = sumOf(manualExpenses.map((exp) => toAmount(exp.amounts[person])));
+        const couponAmount = secondHalfActive ? sumOf(secondHalfItems.map((item, idx) => secondHalfOwner(item, idx) === person ? toAmount(item.price) : 0)) : 0;
+        return { name: person, sharedAmount, partialAmount, individualAmount, manualAmount, couponAmount, totalAmount: sharedAmount + partialAmount + individualAmount + manualAmount + couponAmount };
+    }), [people, sharedExpenses, partialExpenses, individualExpenses, manualExpenses, secondHalfActive, secondHalfItems]);
+    const totalAmount = useMemo(() => sumOf(results.map((p) => p.totalAmount)), [results]);
+    // 整体折扣金额（不超过总金额，不小于 0）
+    const discountAmount = useMemo(() => {
+        if (!discountEnabled || totalAmount <= 0) return 0;
+        let raw;
+        if (discountType === 'secondHalf') raw = AASplit.secondHalfDiscount(secondHalfItems[0].price, secondHalfItems[1].price);
+        else if (discountType === 'percent') raw = totalAmount * (Math.min(100, Math.max(0, toAmount(discountValue))) / 100);
+        else raw = Math.max(0, toAmount(discountValue));
+        return Math.min(raw, totalAmount);
+    }, [discountEnabled, discountType, discountValue, secondHalfItems, totalAmount]);
+    const finalTotalAmount = totalAmount - discountAmount;
+    const showDiscount = discountEnabled && discountAmount > 0;
+    // 将折扣按每人应付金额占比分摊（按「分」精确分摊，所有人应付之和严格等于总额减优惠）
+    const discountedResults = useMemo(() => {
+        const { discounts, finals } = AASplit.allocateProportionally(results.map((p) => p.totalAmount), discountAmount); return results.map((person, i) => ({ ...person, discountAmount: discounts[i], finalAmount: finals[i] }));
+    }, [results, discountAmount]);
+    const explainLines = useMemo(() => !showDiscount ? [] : AASplit.explain({ names: results.map((p) => p.name), amounts: results.map((p) => p.totalAmount), discount: discountAmount,
+        prices: discountType === 'secondHalf' ? secondHalfItems.map((i) => i.price) : null }), [showDiscount, discountAmount, discountType, secondHalfItems, results]);
+    const effectivePayer = people.includes(payerName) ? payerName : (people[0] || '');
+    const transfers = useMemo(() => discountedResults.filter((p) => p.name !== effectivePayer), [discountedResults, effectivePayer]);
+    const transfersTotal = useMemo(() => sumOf(transfers.map((p) => p.finalAmount)), [transfers]);
+    const showTransfers = !!effectivePayer && transfers.length > 0;
+    const shareText = useMemo(() => {
+        if (people.length === 0) return '';
+        const lines = ['🧾 聚会AA分账结果', '', ...discountedResults.map((p) => `${p.name}：${money(p.finalAmount)}`)];
+        if (showDiscount) lines.push('', `（已优惠 ${money(discountAmount)}，实收合计 ${money(finalTotalAmount)}）`);
+        if (showTransfers) lines.push('', `💰 请转账给 ${effectivePayer}：`, ...transfers.map((p) => `· ${p.name}：${money(p.finalAmount)}`), `合计：${money(transfersTotal)}`);
+        return lines.join('\n');
+    }, [people, discountedResults, showDiscount, discountAmount, finalTotalAmount, showTransfers, effectivePayer, transfers, transfersTotal]);
+    const copyShareText = async () => {
+        try {
+            if (navigator.clipboard && navigator.clipboard.writeText) await navigator.clipboard.writeText(shareText);
+            else {
+                const ta = Object.assign(document.createElement('textarea'), { value: shareText });
+                Object.assign(ta.style, { position: 'fixed', opacity: '0' });
+                document.body.appendChild(ta); ta.select(); document.execCommand('copy'); document.body.removeChild(ta);
+            }
+            setShareCopied(true);
+            setTimeout(() => setShareCopied(false), 2000);
+        } catch (e) {
+            console.error('[aa-billing] 复制到剪贴板失败:', e);
+            window.alert('复制失败，请手动选择文本复制');
+        }
+    };
+    const downloadShareImage = () => {
+        const rowH = 36, W = 640, pad = 32, scale = 2;
+        const H = 90 + discountedResults.length * rowH + (showDiscount ? 30 : 0) + (showTransfers ? 44 + transfers.length * rowH + 40 : 0) + 50 + pad;
+        const canvas = Object.assign(document.createElement('canvas'), { width: W * scale, height: H * scale });
+        const ctx = canvas.getContext('2d');
+        ctx.scale(scale, scale);
+        // 在 y 处绘制文字；right 为 true 时靠右对齐
+        const text = (s, y, color, font, right) => { ctx.fillStyle = color; ctx.font = font; ctx.fillText(s, right ? W - pad - ctx.measureText(s).width : pad, y); };
+        const pair = (left, right, y, lc, lf, rc, rf) => { text(left, y, lc, lf); text(right, y, rc, rf, true); };
+        const rule = (y, color) => { ctx.strokeStyle = color; ctx.beginPath(); ctx.moveTo(pad, y); ctx.lineTo(W - pad, y); ctx.stroke(); };
+        ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, W, H);
+        let y = pad;
+        text('🧾 聚会AA分账结果', y + 24, '#1e3a8a', 'bold 24px sans-serif');
+        text(new Date().toLocaleDateString('zh-CN'), y + 48, '#6b7280', '13px sans-serif');
+        y += 90;
+        discountedResults.forEach((p) => {
+            rule(y + rowH - 10, '#e5e7eb');
+            pair(p.name, money(p.finalAmount), y + 14, '#374151', '16px sans-serif', '#111827', 'bold 16px monospace');
+            y += rowH;
+        });
+        if (showDiscount) { text(`已优惠 ${money(discountAmount)}，实收合计 ${money(finalTotalAmount)}`, y + 10, '#db2777', '13px sans-serif'); y += 30; }
+        if (showTransfers) {
+            text(`💰 请转账给 ${effectivePayer}`, y + 20, '#065f46', 'bold 16px sans-serif');
+            y += 44;
+            transfers.forEach((p) => { pair(`· ${p.name}`, money(p.finalAmount), y + 14, '#374151', '15px sans-serif', '#059669', 'bold 15px monospace'); y += rowH; });
+            rule(y, '#d1d5db');
+            pair('合计', money(transfersTotal), y + 26, '#065f46', 'bold 16px sans-serif', '#065f46', 'bold 18px monospace');
+            y += 40;
+        }
+        text('由 聚会AA分钱计算器 生成', y + 20, '#9ca3af', '12px sans-serif');
+        Object.assign(document.createElement('a'), { download: `aa-billing-${new Date().toISOString().slice(0, 10)}.png`, href: canvas.toDataURL('image/png') }).click();
+    };
+    // 费用明细分组：[标题, 颜色, 外层类名, 明细行]
+    const detailGroups = [
+        ['全员共同费用', 'purple', 'mb-4', sharedExpenses.map((exp, i) => <DetailItem key={i} name={exp.description} amount={toAmount(exp.amount)} sub={sharesWeighted(exp, people) ? people.map((p) => p + '×' + (exp.shares[p] || 1) + '份').join('  ') : null} />)],
+        ['部分参与者费用', 'indigo', 'mb-4', partialExpenses.map((exp, i) => <DetailItem key={i} name={exp.description} amount={toAmount(exp.amount)} sub={'参与者: ' + exp.participants.map((p) => p.shares > 1 ? `${p.name}×${p.shares}份` : p.name).join(', ')} />)],
+        ['个人费用', 'orange', undefined, individualExpenses.map((exp, i) => <DetailItem key={i} name={`${exp.person} - ${exp.description || '未命名费用'}`} amount={toAmount(exp.amount)} />)],
+        ['手动分配费用', 'teal', 'mt-4', manualExpenses.map((exp, i) => <DetailItem key={i} name={exp.description} amount={sumOf(Object.values(exp.amounts).map(toAmount))}
+            sub={Object.entries(exp.amounts).filter(([, v]) => toAmount(v) > 0).map(([name, v]) => `${name}: ${money(toAmount(v))}`).join('  ')} />)],
+    ].map(([title, color, cls, items]) => ({ title, color, cls, items }));
+    return (
+        <div className="max-w-6xl mx-auto p-4 sm:p-6 bg-white min-h-screen">
+            {storageError && (
+                <div className="mb-4 p-3 bg-red-50 border border-red-200 rounded-lg flex flex-wrap items-center gap-2 text-red-700 text-sm">
+                    <span>⚠️ 数据自动保存失败（可能是隐私模式或存储已满），刷新页面后数据将丢失。</span>
+                    <button onClick={() => setStorageError(false)} className="ml-auto text-red-400 hover:text-red-600">✕</button>
+                </div>
+            )}
+            <div className="mb-8 flex flex-wrap items-start justify-between gap-3">
+                <div>
+                    <h1 className="text-3xl font-bold text-gray-800 mb-2 flex items-center gap-2"><Icon name="calculator" />聚会AA分钱计算器</h1>
+                    <p className="text-gray-600">支持全员分摊、部分参与者分摊、个人费用和手动分配</p>
+                </div>
+                <button onClick={clearAllBills} className="px-4 py-2 bg-red-500 text-white rounded-md hover:bg-red-600 text-sm font-medium whitespace-nowrap">清除所有账单</button>
+            </div>
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 lg:gap-6">
+                <div className="lg:col-span-2 space-y-6">
+                    <Card title="参与者管理" icon="users">
+                        <div className="flex gap-2 mb-4">
+                            <input type="text" value={newPersonName} onChange={(e) => setNewPersonName(e.target.value)} placeholder="输入姓名" className={inputCls('blue', 'flex-1')} onKeyPress={(e) => e.key === 'Enter' && addPerson()} />
+                            <AddButton color="blue" mb={false} onClick={addPerson}>添加</AddButton>
+                        </div>
+                        <div className="flex flex-wrap gap-2">
+                            {people.map((person) => (
+                                <div key={person} className="flex items-center gap-1 bg-white px-3 py-1 rounded-full border">
+                                    <span className="text-sm">{person}</span>
+                                    <RemoveButton onClick={() => removePerson(person)} cls="" />
+                                </div>
+                            ))}
+                        </div>
+                    </Card>
+                    <Card title="全员共同费用" icon="receipt" add={["purple", addSharedExpense, "添加全员费用"]} space="space-y-4">
+                        {sharedExpenses.map((expense, index) => {
+                            const { shares } = expense;
+                            const totalShares = sumOf(Object.values(shares));
+                            const isWeighted = sharesWeighted(expense, people);
+                            return (
+                                <ItemBox key={index}>
+                                    <ExpenseHead color="purple" expense={expense} onChange={(patch) => updateAt(setSharedExpenses, sharedExpenses, index, patch)} onRemove={() => removeAt(setSharedExpenses, sharedExpenses, index)} />
+                                    <div className="flex flex-wrap gap-3 items-center">
+                                        <span className="text-sm text-gray-500">每人份数（份数越多，分摊越多）:</span>
+                                        {people.map((person) => (
+                                            <label key={person} className="flex items-center gap-1 text-sm">
+                                                <span className="text-gray-700">{person}</span>
+                                                <input type="number" min="1" value={shares[person] || 1}
+                                                    onChange={(e) => updateAt(setSharedExpenses, sharedExpenses, index, { shares: { ...shares, [person]: sanitizeShares(e.target.value) } })}
+                                                    className="w-12 px-1 py-1.5 border border-purple-300 rounded text-center text-sm focus:outline-none focus:ring-1 focus:ring-purple-500" />
+                                                <span className="text-gray-500 text-sm">份</span>
+                                            </label>
+                                        ))}
+                                    </div>
+                                    {totalShares > 0 && (
+                                        <div className="mt-2 text-sm text-gray-500 flex flex-wrap gap-3">
+                                            {people.map((p) => {
+                                                const ps = shares[p] || 1;
+                                                return <span key={p}>{p}: {money(toAmount(expense.amount) * ps / totalShares)}{isWeighted && ps > 1 && <span className="text-purple-600 ml-1">×{ps}份</span>}</span>;
+                                            })}
+                                        </div>
+                                    )}
+                                </ItemBox>
+                            );
+                        })}
+                    </Card>
+                    <Card title="部分参与者费用" icon="userCheck" add={["indigo", addPartialExpense, "添加部分费用"]} space="space-y-4">
+                        {partialExpenses.map((expense, index) => {
+                            const totalShares = sumOf(expense.participants.map((p) => p.shares));
+                            return (
+                                <ItemBox key={index}>
+                                    <ExpenseHead color="indigo" expense={expense} onChange={(patch) => updateAt(setPartialExpenses, partialExpenses, index, patch)} onRemove={() => removeAt(setPartialExpenses, partialExpenses, index)} />
+                                    <div className="flex flex-wrap gap-2 items-center">
+                                        <span className="text-sm text-gray-600 mr-2">参与者:</span>
+                                        {people.map((person) => {
+                                            const entry = expense.participants.find((p) => p.name === person);
+                                            return (
+                                                <div key={person} className="flex items-center gap-1">
+                                                    <button onClick={() => togglePartialParticipant(index, person)}
+                                                        className={`px-3 py-1.5 text-sm rounded-full transition-colors ${entry ? 'bg-indigo-100 text-indigo-800 border border-indigo-300' : 'bg-gray-100 text-gray-600 border border-gray-300 hover:bg-gray-200'}`}>{person}</button>
+                                                    {entry && (
+                                                        <div className="flex items-center gap-0.5">
+                                                            <input type="number" min="1" value={entry.shares}
+                                                                onChange={(e) => updateAt(setPartialExpenses, partialExpenses, index, { participants: expense.participants.map((p) => p.name === person ? { ...p, shares: sanitizeShares(e.target.value) } : p) })}
+                                                                className="w-12 px-1 py-1 border border-indigo-300 rounded text-center text-sm focus:outline-none focus:ring-1 focus:ring-indigo-500" />
+                                                            <span className="text-sm text-gray-500">份</span>
+                                                        </div>
+                                                    )}
+                                                </div>
+                                            );
+                                        })}
+                                    </div>
+                                    {expense.participants.length > 0 && (
+                                        <div className="mt-2 text-sm text-gray-600 flex flex-wrap gap-2">
+                                            {expense.participants.map((p) => (
+                                                <span key={p.name}>{p.name}: {money(toAmount(expense.amount) * p.shares / totalShares)}{p.shares > 1 && <span className="text-indigo-600 ml-1">×{p.shares}份</span>}</span>
+                                            ))}
+                                        </div>
+                                    )}
+                                </ItemBox>
+                            );
+                        })}
+                    </Card>
+                    <Card title="个人费用" icon="receipt" add={["orange", addIndividualExpense, "添加个人费用"]} space="space-y-3">
+                        {individualExpenses.map((expense, index) => {
+                            const change = (patch) => updateAt(setIndividualExpenses, individualExpenses, index, patch);
+                            return (
+                                <div key={index} className="flex flex-col sm:flex-row gap-2">
+                                    <div className="flex gap-2 items-center flex-1 min-w-0">
+                                        <select value={expense.person} onChange={(e) => change({ person: e.target.value })} className={inputCls('orange', 'w-20 flex-shrink-0')}><PersonOptions people={people} /></select>
+                                        <input type="text" value={expense.description} onChange={(e) => change({ description: e.target.value })} placeholder="费用描述" className={inputCls('orange')} />
+                                    </div>
+                                    <AmountRow color="orange" amount={expense.amount} onAmount={(amount) => change({ amount })} onRemove={() => removeAt(setIndividualExpenses, individualExpenses, index)} />
+                                </div>
+                            );
+                        })}
+                    </Card>
+                    <Card title="手动分配费用" icon="receipt" desc="直接填写每人应付金额，适合账单已知各自份额的场景" add={["teal", addManualExpense, "添加手动账单"]} space="space-y-4">
+                        {manualExpenses.map((expense, index) => (
+                            <ItemBox key={index}>
+                                <div className="flex gap-2 items-center mb-3">
+                                    <input type="text" value={expense.description} onChange={(e) => updateAt(setManualExpenses, manualExpenses, index, { description: e.target.value })} placeholder="账单描述" className={inputCls('teal', 'flex-1')} />
+                                    <RemoveButton onClick={() => removeAt(setManualExpenses, manualExpenses, index)} cls="p-1" />
+                                </div>
+                                <div className="space-y-2">
+                                    {people.map((person) => (
+                                        <div key={person} className="flex items-center gap-2">
+                                            <span className="text-sm text-gray-700 w-16 shrink-0 truncate">{person}</span>
+                                            <input type="number" min="0" step="0.01" value={expense.amounts[person] || ''} placeholder="输入金额"
+                                                onChange={(e) => updateAt(setManualExpenses, manualExpenses, index, { amounts: { ...expense.amounts, [person]: e.target.value } })}
+                                                className="flex-1 min-w-0 px-3 py-1.5 border border-gray-300 rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-teal-500" />
+                                            <span className="text-xs text-gray-400 shrink-0">元</span>
+                                        </div>
+                                    ))}
+                                </div>
+                                <div className="mt-2 text-sm text-gray-500 text-right">合计: <span className="font-mono text-teal-700 font-medium">{money(sumOf(Object.values(expense.amounts).map(toAmount)))}</span></div>
+                            </ItemBox>
+                        ))}
+                    </Card>
+                    <Card title="整体折扣" icon="tag" desc="最后统一支付账单时如有整体优惠（例如商家折扣、满减），开启后会按每人应付金额的比例自动分摊到每个人">
+                        <label className="flex items-center gap-2 mb-3 cursor-pointer select-none">
+                            <input type="checkbox" checked={discountEnabled} onChange={(e) => setDiscountEnabled(e.target.checked)} className="w-4 h-4 text-pink-600 border-gray-300 rounded focus:ring-pink-500" />
+                            <span className="text-sm font-medium text-gray-700">启用整体折扣</span>
+                        </label>
+                        {discountEnabled && (
+                            <div className="flex flex-wrap gap-2 items-center">
+                                <select value={discountType} onChange={(e) => setDiscountType(e.target.value)} className={inputCls('pink', '')}>
+                                    <option value="percent">按比例（%）</option>
+                                    <option value="amount">按金额（元）</option>
+                                    <option value="secondHalf">第二件半价</option>
+                                </select>
+                                {discountType === 'secondHalf' ? (
+                                    <div className="w-full space-y-2">
+                                        {[0, 1].map((idx) => (
+                                            <div key={idx} className="flex gap-2 items-center">
+                                                <span className="text-sm text-gray-600 w-14 shrink-0">第{idx + 1}件</span>
+                                                <select value={secondHalfOwner(secondHalfItems[idx], idx)} onChange={(e) => updateSecondHalf(idx, { person: e.target.value })} className={inputCls('pink', '')} aria-label={`第${idx + 1}件商品购买人`}><PersonOptions people={people} /></select>
+                                                <input type="number" min="0" value={secondHalfItems[idx].price} onChange={(e) => updateSecondHalf(idx, { price: e.target.value })} placeholder={`第${idx + 1}件原价`} className={inputCls('pink')} />
+                                                <span className="text-sm text-gray-500">元</span>
+                                            </div>
+                                        ))}
+                                        <p className="text-xs text-gray-500">这两件商品会自动计入购买人的应付金额，不用再重复录入费用。</p>
+                                    </div>
+                                ) : (<>
+                                    <input type="number" min="0" max={discountType === 'percent' ? 100 : undefined} value={discountValue} onChange={(e) => setDiscountValue(e.target.value)}
+                                        placeholder={discountType === 'percent' ? '如：10 表示优惠10%' : '如：50 表示优惠50元'} className={inputCls('pink')} />
+                                    <span className="text-sm text-gray-500">{discountType === 'percent' ? '%' : '元'}</span>
+                                </>)}
+                            </div>
+                        )}
+                        {showDiscount && <div className="mt-3 text-sm text-pink-700 bg-pink-50 border border-pink-200 rounded-md px-3 py-2">共优惠 {money(discountAmount)}，实际应付合计 {money(finalTotalAmount)}</div>}
+                        {explainLines.length > 0 && (
+                            <details className="mt-3 text-sm text-gray-700 bg-gray-50 border border-gray-200 rounded-md px-3 py-2" open>
+                                <summary className="cursor-pointer font-medium">计算逻辑</summary>
+                                <ol className="mt-2 space-y-1 list-none">{explainLines.map((line, i) => <li key={i}>{line}</li>)}</ol>
+                            </details>
+                        )}
+                    </Card>
+                    <Card title="分享结算结果" icon="share" desc="通常由一人先垫付账单，其他人再把各自应付金额转给这个人。选择收款人后可一键复制文本或生成图片，方便发到群里">
+                        {people.length > 0 ? (<>
+                            <div className="flex items-center gap-2 mb-4">
+                                <span className="text-sm text-gray-600 shrink-0">收款人（代付人）：</span>
+                                <select value={effectivePayer} onChange={(e) => setPayerName(e.target.value)} className={inputCls('cyan', '')}><PersonOptions people={people} /></select>
+                            </div>
+                            <textarea readOnly value={shareText} rows={Math.min(12, shareText.split('\n').length + 1)}
+                                className="w-full px-3 py-2 mb-3 border border-gray-300 rounded-md font-mono text-sm text-gray-700 bg-white resize-none focus:outline-none focus:ring-2 focus:ring-cyan-500" />
+                            <div className="flex flex-wrap gap-2">
+                                <button onClick={copyShareText} className="px-4 py-2 bg-cyan-600 text-white rounded-md hover:bg-cyan-700 text-sm font-medium">{shareCopied ? '已复制 ✓' : '复制文本'}</button>
+                                <button onClick={downloadShareImage} className="px-4 py-2 bg-cyan-100 text-cyan-800 border border-cyan-300 rounded-md hover:bg-cyan-200 text-sm font-medium">保存为图片</button>
+                            </div>
+                        </>) : <p className="text-sm text-gray-400">请先添加参与者</p>}
+                    </Card>
+                </div>
+                <div className="space-y-6">
+                    <div className="bg-blue-50 p-6 rounded-lg">
+                        <h2 className="text-xl font-semibold mb-4 text-blue-800">分摊结果</h2>
+                        <div className="space-y-4">
+                            {discountedResults.map((person) => (
+                                <div key={person.name} className="bg-white p-4 rounded-lg shadow-sm">
+                                    <div className="font-semibold text-gray-800 mb-2">{person.name}</div>
+                                    <div className="space-y-1 text-sm">
+                                        {[['全员分摊：', person.sharedAmount], ['部分分摊：', person.partialAmount], ['个人费用：', person.individualAmount], ['手动分配：', person.manualAmount]]
+                                            .map(([label, v]) => <Row key={label} label={label} value={money(v)} labelCls="text-gray-600" />)}
+                                        {person.couponAmount > 0 && <Row label="第二件半价商品：" value={money(person.couponAmount)} labelCls="text-gray-600" />}
+                                        <Row label="应付总额：" value={money(person.totalAmount)} outer="flex justify-between font-semibold text-blue-600 border-t pt-1" />
+                                        {showDiscount && (<>
+                                            <Row label="整体折扣：" value={'-' + money(person.discountAmount)} outer="flex justify-between text-pink-600" />
+                                            <Row label="实付金额：" value={money(person.finalAmount)} outer="flex justify-between font-semibold text-green-700 border-t pt-1" />
+                                        </>)}
+                                    </div>
+                                </div>
+                            ))}
+                        </div>
+                        <div className="mt-6 p-4 bg-green-100 rounded-lg space-y-1">
+                            <Row label="总费用：" value={money(totalAmount)} outer="flex justify-between items-center" labelCls="text-green-800 font-semibold" valueCls={`text-green-800 font-bold text-lg font-mono ${showDiscount ? 'line-through opacity-60' : ''}`} />
+                            {showDiscount && (<>
+                                <Row label="整体折扣：" value={'-' + money(discountAmount)} outer="flex justify-between items-center text-pink-700" labelCls="font-semibold" valueCls="font-bold font-mono" />
+                                <Row label="实收总额：" value={money(finalTotalAmount)} outer="flex justify-between items-center" labelCls="text-green-800 font-semibold" valueCls="text-green-800 font-bold text-lg font-mono" />
+                            </>)}
+                        </div>
+                    </div>
+                    <div className="bg-gray-50 p-4 sm:p-6 rounded-lg">
+                        <h2 className="text-xl font-semibold mb-4 text-gray-800">费用明细</h2>
+                        {detailGroups.filter((g) => g.items.length > 0).map((g) => <DetailGroup key={g.title} {...g}>{g.items}</DetailGroup>)}
+                    </div>
+                </div>
+            </div>
+        </div>
+    );
+}
+ReactDOM.createRoot(document.getElementById('root')).render(<AABillCalculator />);
+</script>
+</body>
+</html>
