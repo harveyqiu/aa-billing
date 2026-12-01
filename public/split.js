@@ -57,24 +57,25 @@
     // 生成"计算逻辑"说明，页面直接展示。
     // names/amounts：每人原价；discount：总优惠；prices：第二件半价时的两件商品价格（可选）
     function explain({ names, amounts, discount, prices }) {
-        const lines = [];
-        const total = toYuan(amounts.map(toCents).reduce((s, c) => s + c, 0));
-        if (prices) {
-            const [a, b] = prices;
-            const low = Math.min(toCents(a), toCents(b)) / 100;
-            lines.push(`① 优惠金额：两件商品 ${fmt(toYuan(toCents(a)))} 和 ${fmt(toYuan(toCents(b)))}，较低价 ${fmt(low)} 的那件半价，优惠 = ${fmt(low)} × 50% = ${fmt(discount)}`);
-        } else {
-            lines.push(`① 优惠金额：${fmt(discount)}`);
-        }
-        lines.push(`② 分摊规则：按原价比例分摊，每人优惠 = 总优惠 × 个人原价 ÷ 总原价（总原价 ${fmt(total)}）`);
+        const cents = amounts.map(toCents);
+        const total = toYuan(cents.reduce((s, c) => s + c, 0));
         const { discounts, finals } = allocateProportionally(amounts, discount);
-        names.forEach((name, i) => {
-            const own = toYuan(toCents(amounts[i]));
-            const pct = total > 0 ? ((own / total) * 100).toFixed(2) : '0.00';
-            lines.push(`③ ${name}：原价 ${fmt(own)}（占 ${pct}%），优惠 ${fmt(discount)} × ${fmt(own)} ÷ ${fmt(total)} = ${fmt(discounts[i])}，应付 ${fmt(own)} − ${fmt(discounts[i])} = ${fmt(finals[i])}`);
-        });
-        lines.push('④ 取整：精确到「分」，不足 1 分的尾差按最大余数法补给小数部分最大的人，保证所有人应付之和 = 总原价 − 总优惠');
-        return lines;
+        let first = `① 优惠金额：${fmt(discount)}`;
+        if (prices) {
+            const [a, b] = prices.map((x) => toYuan(toCents(x)));
+            const low = Math.min(a, b);
+            first = `① 优惠金额：两件商品 ${fmt(a)} 和 ${fmt(b)}，较低价 ${fmt(low)} 的那件半价，优惠 = ${fmt(low)} × 50% = ${fmt(discount)}`;
+        }
+        return [
+            first,
+            `② 分摊规则：按原价比例分摊，每人优惠 = 总优惠 × 个人原价 ÷ 总原价（总原价 ${fmt(total)}）`,
+            ...names.map((name, i) => {
+                const own = toYuan(cents[i]);
+                const pct = total > 0 ? ((own / total) * 100).toFixed(2) : '0.00';
+                return `③ ${name}：原价 ${fmt(own)}（占 ${pct}%），优惠 ${fmt(discount)} × ${fmt(own)} ÷ ${fmt(total)} = ${fmt(discounts[i])}，应付 ${fmt(own)} − ${fmt(discounts[i])} = ${fmt(finals[i])}`;
+            }),
+            '④ 取整：精确到「分」，不足 1 分的尾差按最大余数法补给小数部分最大的人，保证所有人应付之和 = 总原价 − 总优惠',
+        ];
     }
 
     return { secondHalfDiscount, allocateProportionally, explain };
