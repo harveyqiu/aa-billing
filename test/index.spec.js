@@ -21,4 +21,12 @@ describe('static AA billing page hardening', () => {
 		expect(html).toContain('ReactDOM.createRoot');
 		expect(html).not.toContain('ReactDOM.render(<AABillCalculator />');
 	});
+
+	it('counts second-item-half-price products into each buyer\'s bill', () => {
+		expect(html).toContain('secondHalfItems');
+		expect(html).toContain('couponAmount');
+		expect(html).toContain('第二件半价商品：');
+		// legacy saved data that only stored prices must still load
+		expect(html).toContain('data.secondHalfPrices');
+	});
 });
