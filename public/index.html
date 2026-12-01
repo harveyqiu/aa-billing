@@ -70,9 +70,14 @@
                   })) : [],
                   discountEnabled: !!data.discountEnabled,
                   discountType: ['amount', 'secondHalf'].includes(data.discountType) ? data.discountType : 'percent',
-                  secondHalfPrices: Array.isArray(data.secondHalfPrices)
-                      ? [sanitizeString(data.secondHalfPrices[0]), sanitizeString(data.secondHalfPrices[1])]
-                      : ['', ''],
+                  secondHalfItems: [0, 1].map((i) => {
+                      const item = Array.isArray(data.secondHalfItems) ? data.secondHalfItems[i] : null;
+                      const legacyPrice = Array.isArray(data.secondHalfPrices) ? data.secondHalfPrices[i] : '';
+                      return {
+                          person: item && people.includes(item.person) ? item.person : '',
+                          price: sanitizeString(item ? item.price : legacyPrice),
+                      };
+                  }),
                   discountValue: sanitizeString(data.discountValue),
                   payerName: people.includes(data.payerName) ? data.payerName : '',
               };
@@ -186,17 +191,17 @@
               const [discountEnabled, setDiscountEnabled] = useState(saved ? !!saved.discountEnabled : false);
               const [discountType, setDiscountType] = useState(saved && saved.discountType ? saved.discountType : 'percent'); // 'percent' | 'amount'
               const [discountValue, setDiscountValue] = useState(saved && saved.discountValue !== undefined ? saved.discountValue : '');
-              // 第二件半价：两件商品的价格，较低价的一件半价
-              const [secondHalfPrices, setSecondHalfPrices] = useState(saved && saved.secondHalfPrices ? saved.secondHalfPrices : ['', '']);
+              // 第二件半价：两件商品（购买人 + 原价），较低价的一件半价；两件商品会自动计入购买人的应付金额
+              const [secondHalfItems, setSecondHalfItems] = useState(saved && saved.secondHalfItems ? saved.secondHalfItems : [{ person: '', price: '' }, { person: '', price: '' }]);
               // 收款人：账单的代付人，其他人分账后把各自金额转给这个人
               const [payerName, setPayerName] = useState(saved && saved.payerName ? saved.payerName : '');
               const [shareCopied, setShareCopied] = useState(false);
 
               useEffect(() => {
-                  const ok = saveToStorage({ people, sharedExpenses, partialExpenses, individualExpenses, manualExpenses, discountEnabled, discountType, discountValue, secondHalfPrices, payerName });
+                  const ok = saveToStorage({ people, sharedExpenses, partialExpenses, individualExpenses, manualExpenses, discountEnabled, discountType, discountValue, secondHalfItems, payerName });
                   if (!ok) setStorageError(true);
                   else setStorageError(false);
-              }, [people, sharedExpenses, partialExpenses, individualExpenses, manualExpenses, discountEnabled, discountType, discountValue, secondHalfPrices, payerName]);
+              }, [people, sharedExpenses, partialExpenses, individualExpenses, manualExpenses, discountEnabled, discountType, discountValue, secondHalfItems, payerName]);
 
               const clearAllBills = () => {
                   if (window.confirm('确定要清除所有账单吗？此操作不可撤销。')) {
@@ -207,7 +212,7 @@
                       setDiscountEnabled(false);
                       setDiscountType('percent');
                       setDiscountValue('');
-                      setSecondHalfPrices(['', '']);
+                      setSecondHalfItems([{ person: '', price: '' }, { person: '', price: '' }]);
                       setPayerName('');
                   }
               };
@@ -355,6 +360,10 @@
                   setManualExpenses(manualExpenses.filter((_, i) => i !== index));
               };
 
+              // 第二件半价商品的购买人：未选择或已被删除时，按顺序默认分给第 1、2 位参与者
+              const secondHalfActive = discountEnabled && discountType === 'secondHalf';
+              const secondHalfOwner = (item, idx) => people.includes(item.person) ? item.person : (people[idx % Math.max(people.length, 1)] || '');
+
               // 计算结果（useMemo 缓存，依赖项不变时不重复计算）
               const results = useMemo(() => {
                   return people.map(person => {
@@ -382,16 +391,21 @@
                           return sum + toAmount(exp.amounts[person]);
                       }, 0);
 
+                      const couponAmount = secondHalfActive
+                          ? secondHalfItems.reduce((sum, item, idx) => secondHalfOwner(item, idx) === person ? sum + toAmount(item.price) : sum, 0)
+                          : 0;
+
                       return {
                           name: person,
                           sharedAmount,
                           partialAmount,
                           individualAmount,
                           manualAmount,
-                          totalAmount: sharedAmount + partialAmount + individualAmount + manualAmount
+                          couponAmount,
+                          totalAmount: sharedAmount + partialAmount + individualAmount + manualAmount + couponAmount
                       };
                   });
-              }, [people, sharedExpenses, partialExpenses, individualExpenses, manualExpenses]);
+              }, [people, sharedExpenses, partialExpenses, individualExpenses, manualExpenses, secondHalfActive, secondHalfItems]);
 
               const totalAmount = useMemo(
                   () => results.reduce((sum, person) => sum + person.totalAmount, 0),
@@ -402,11 +416,11 @@
               const discountAmount = useMemo(() => {
                   if (!discountEnabled || totalAmount <= 0) return 0;
                   let raw;
-                  if (discountType === 'secondHalf') raw = AASplit.secondHalfDiscount(secondHalfPrices[0], secondHalfPrices[1]);
+                  if (discountType === 'secondHalf') raw = AASplit.secondHalfDiscount(secondHalfItems[0].price, secondHalfItems[1].price);
                   else if (discountType === 'percent') raw = totalAmount * (Math.min(100, Math.max(0, toAmount(discountValue))) / 100);
                   else raw = Math.max(0, toAmount(discountValue));
                   return Math.min(raw, totalAmount);
-              }, [discountEnabled, discountType, discountValue, secondHalfPrices, totalAmount]);
+              }, [discountEnabled, discountType, discountValue, secondHalfItems, totalAmount]);
 
               const finalTotalAmount = totalAmount - discountAmount;
 
@@ -428,9 +442,9 @@
                       names: results.map(p => p.name),
                       amounts: results.map(p => p.totalAmount),
                       discount: discountAmount,
-                      prices: discountType === 'secondHalf' ? secondHalfPrices : null,
+                      prices: discountType === 'secondHalf' ? secondHalfItems.map(i => i.price) : null,
                   });
-              }, [discountEnabled, discountAmount, discountType, secondHalfPrices, results]);
+              }, [discountEnabled, discountAmount, discountType, secondHalfItems, results]);
 
               // 收款人（代付人）：用于生成分享内容，其他人需要把钱转给这个人
               const effectivePayer = people.includes(payerName) ? payerName : (people[0] || '');
@@ -1018,18 +1032,31 @@
                                           </select>
                                           {discountType === 'secondHalf' ? (
                                               <>
-                                                  {[0, 1].map((idx) => (
-                                                      <input
-                                                          key={idx}
-                                                          type="number"
-                                                          min="0"
-                                                          value={secondHalfPrices[idx]}
-                                                          onChange={(e) => setSecondHalfPrices(secondHalfPrices.map((v, j) => j === idx ? e.target.value : v))}
-                                                          placeholder={`第${idx + 1}件原价`}
-                                                          className="flex-1 min-w-0 px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-pink-500"
-                                                      />
-                                                  ))}
-                                                  <span className="text-sm text-gray-500">元</span>
+                                                  <div className="w-full space-y-2">
+                                                      {[0, 1].map((idx) => (
+                                                          <div key={idx} className="flex gap-2 items-center">
+                                                              <span className="text-sm text-gray-600 w-14 shrink-0">第{idx + 1}件</span>
+                                                              <select
+                                                                  value={secondHalfOwner(secondHalfItems[idx], idx)}
+                                                                  onChange={(e) => setSecondHalfItems(secondHalfItems.map((it, j) => j === idx ? { ...it, person: e.target.value } : it))}
+                                                                  className="px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-pink-500"
+                                                                  aria-label={`第${idx + 1}件商品购买人`}
+                                                              >
+                                                                  {people.map((name) => <option key={name} value={name}>{name}</option>)}
+                                                              </select>
+                                                              <input
+                                                                  type="number"
+                                                                  min="0"
+                                                                  value={secondHalfItems[idx].price}
+                                                                  onChange={(e) => setSecondHalfItems(secondHalfItems.map((it, j) => j === idx ? { ...it, price: e.target.value } : it))}
+                                                                  placeholder={`第${idx + 1}件原价`}
+                                                                  className="flex-1 min-w-0 px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-pink-500"
+                                                              />
+                                                              <span className="text-sm text-gray-500">元</span>
+                                                          </div>
+                                                      ))}
+                                                      <p className="text-xs text-gray-500">这两件商品会自动计入购买人的应付金额，不用再重复录入费用。</p>
+                                                  </div>
                                               </>
                                           ) : (<>
                                           <input
@@ -1141,6 +1168,12 @@
                                                       <span className="text-gray-600">手动分配：</span>
                                                       <span className="font-mono">¥{person.manualAmount.toFixed(2)}</span>
                                                   </div>
+                                                  {person.couponAmount > 0 && (
+                                                      <div className="flex justify-between">
+                                                          <span className="text-gray-600">第二件半价商品：</span>
+                                                          <span className="font-mono">¥{person.couponAmount.toFixed(2)}</span>
+                                                      </div>
+                                                  )}
                                                   <div className="flex justify-between font-semibold text-blue-600 border-t pt-1">
                                                       <span>应付总额：</span>
                                                       <span className="font-mono">¥{person.totalAmount.toFixed(2)}</span>
